@@ -121,6 +121,12 @@ public final class JoustRunPanel implements Disposable {
         }));
         actions.add(writeButton("Deploy…", true));
         actions.add(writeButton("Call…", false));
+        JButton export = new JButton("Export call…");
+        export.addActionListener(e -> exportCall());
+        actions.add(export);
+        JButton importW = new JButton("Import witnesses…");
+        importW.addActionListener(e -> importWitnesses());
+        actions.add(importW);
         JButton fund = new JButton("Fund account…");
         fund.addActionListener(e -> fundAccount());
         actions.add(fund);
@@ -198,6 +204,147 @@ public final class JoustRunPanel implements Disposable {
             ui(() -> {
                 if (session != s || !c.equals(contractList.getSelectedValue())) return;
                 for (String i : kept) if (!instances.contains(i)) instances.addElement(i);
+            });
+        });
+    }
+
+    /** D14b: an exported call asks for 7,200 slots (2 h), within the network's maximum. */
+    static long exportTtl(JoustRunSession s) {
+        return Math.max(1, Math.min(7_200, com.bloxbean.intelliada.idea.joust.journal.TimePolicy.maxTtlSlots(s.binding().identity()) - 1));
+    }
+
+    /**
+     * D14a's <b>Export unsigned transaction</b> (M3.5): a call from the same form, checked and reviewed as for signing,
+     * saved as a {@code cardano-cli} TextEnvelope for an external signer.
+     */
+    private void exportCall() {
+        String c = contractList.getSelectedValue();
+        JoustRunSession s = session;
+        if (c == null || s == null) {
+            details.setText(s == null ? "Start the host first." : "Select a contract.");
+            return;
+        }
+        String inst = instanceList.getSelectedValue();
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            List<JoustCallDialog.Call> calls;
+            List<com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.Entry> signers;
+            try {
+                calls = JoustCallDialog.calls(s.callsOf(c), false);
+                signers = s.signers();
+            } catch (Exception ex) {
+                String m = PlainText.literal("Failed: " + ex.getMessage(), 2000);
+                ui(() -> details.setText(m));
+                return;
+            }
+            ui(() -> {
+                if (session != s || calls.isEmpty() || signers.isEmpty()) {
+                    if (session == s) details.setText(signers.isEmpty() ? "No account on this network." : "No call to export.");
+                    return;
+                }
+                JoustCallDialog d = new JoustCallDialog(project, "Export " + PlainText.label(c, 80), calls, signers, inst, lastCaller);
+                if (!d.showAndGet()) return;
+                JoustCallDialog.Choice choice;
+                try {
+                    choice = d.choice();
+                } catch (Exception ex) {
+                    details.setText(PlainText.literal("Failed: " + ex.getMessage(), 2000));
+                    return;
+                }
+                details.setText("Preparing the export…");
+                ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                    try {
+                        String address = s.signers().stream().filter(a -> a.id.equals(choice.callerId())).map(a -> a.address).findFirst().orElseThrow();
+                        ObjectNode call = choice.call().deepCopy().put("contract", c).put("address", address);
+                        var exported = s.exportUnsigned(HostJson.object().put("ttlSlots", exportTtl(s)).set("call", call), choice.callerId(),
+                                choice.coSignerIds());
+                        String envelope = JoustRunSession.textEnvelope(exported);
+                        ui(() -> saveExport(exported, envelope));
+                    } catch (Exception ex) {
+                        String m = PlainText.literal("Failed: " + ex.getMessage(), 2000);
+                        ui(() -> details.setText(m));
+                    } finally {
+                        ui(this::refreshHistory);
+                    }
+                });
+            });
+        });
+    }
+
+    private void saveExport(JoustRunSession.Exported e, String envelope) {
+        var descriptor = new com.intellij.openapi.fileChooser.FileSaverDescriptor("Save the Unsigned Transaction", "A cardano-cli TextEnvelope", "json");
+        var w = com.intellij.openapi.fileChooser.FileChooserFactory.getInstance().createSaveFileDialog(descriptor, project)
+                .save("tx-" + e.txHash().substring(0, 12) + ".unsigned.json");
+        String what = "Exported " + e.txHash() + " (valid until slot " + e.validTo() + "). It needs signatures from: "
+                + String.join(", ", e.requiredKeys()) + ". Import the witness sets to submit it here.";
+        if (w == null) {
+            details.setText(PlainText.literal(what + "\nNot saved; the CBOR:\n" + e.unsignedCbor(), 200_000));
+            return;
+        }
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            String m;
+            try {
+                java.nio.file.Files.writeString(w.getFile().toPath(), envelope);
+                m = what + "\nSaved to " + w.getFile();
+            } catch (IOException ex) {
+                m = "Could not save: " + ex.getMessage() + "\n" + what;
+            }
+            String shown = PlainText.literal(m, 20_000);
+            ui(() -> details.setText(shown));
+        });
+    }
+
+    /** D14a's <b>Import witness set</b> (M3.5): an exported transaction of this session, and its witness files. */
+    private void importWitnesses() {
+        JoustRunSession s = session;
+        if (s == null) {
+            details.setText("Start the host first.");
+            return;
+        }
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            List<String> waiting = new ArrayList<>();
+            try {
+                for (var e : s.history()) {
+                    if (e.handout() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.exported
+                            && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) waiting.add(e.txHash());
+                }
+            } catch (Exception ex) {
+                return;
+            }
+            ui(() -> {
+                if (session != s) return;
+                if (waiting.isEmpty()) {
+                    details.setText("No exported transaction is waiting for its signatures.");
+                    return;
+                }
+                String tx = waiting.size() == 1 ? waiting.get(0) : com.intellij.openapi.ui.Messages.showEditableChooseDialog(
+                        "Which exported transaction?", "JOUST: Import Witnesses", null, waiting.toArray(new String[0]), waiting.get(0), null);
+                if (tx == null) return;
+                var files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(
+                        new com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, true)
+                                .withTitle("Witness Sets (CBOR Hex or TextEnvelope)"), project, null);
+                if (files.length == 0) return;
+                details.setText("Importing…");
+                ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                    String m;
+                    try {
+                        List<String> sets = new ArrayList<>();
+                        for (var f : files) {
+                            if (f.getLength() > 200_000) throw new IOException(f.getName() + " is too large for a witness set");
+                            sets.add(new String(f.contentsToByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                        }
+                        List<String> ids = s.signers().stream().map(a -> a.id).toList();
+                        var done = s.importWitnesses(tx, sets, ids);
+                        boolean landed = s.awaitInclusion(done.txHash(), java.time.Duration.ofMinutes(3));
+                        m = "Submitted " + done.txHash() + (landed ? "; landed on chain." : "; not on chain yet: History shows when it settles.");
+                    } catch (Exception ex) {
+                        m = "Failed: " + ex.getMessage();
+                    }
+                    String shown = PlainText.literal(m, 20_000);
+                    ui(() -> {
+                        details.setText(shown);
+                        refreshHistory();
+                    });
+                });
             });
         });
     }
@@ -331,11 +478,15 @@ public final class JoustRunPanel implements Disposable {
         if (layout != null) for (JoustProjectLayout.GradleModule m : layout.gradleModules()) modules.addItem(new ModuleItem(m.dir()));
         if (layout == null) details.setText("The project could not be read: no JOUST modules to list.");
         nodes.removeAllItems();
-        // Only the networks this milestone serves (M31B-CDX-7).
+        // Only the networks this milestone serves (M31B-CDX-7): DevKit devnets, and Blockfrost preprod and preview once
+        // the user turned public testnets on (D14a, M3.5).
+        boolean testnets = JoustRunSession.testnetsAllowed();
         for (RemoteNode n : RemoteNodeState.getInstance().getRemoteNodes()) {
             var t = n.getNodeType();
             if (t == com.bloxbean.intelliada.idea.core.util.NodeType.YaciDevKit
-                    || t == com.bloxbean.intelliada.idea.core.util.NodeType.LocalYaciDevKit) {
+                    || t == com.bloxbean.intelliada.idea.core.util.NodeType.LocalYaciDevKit
+                    || testnets && (t == com.bloxbean.intelliada.idea.core.util.NodeType.BLOCKFROST_PREPROD
+                        || t == com.bloxbean.intelliada.idea.core.util.NodeType.BLOCKFROST_PREVIEW)) {
                 nodes.addItem(new NodeItem(n));
             }
         }
@@ -444,8 +595,13 @@ public final class JoustRunPanel implements Disposable {
         session = s;
         accounts.bindSession(s.binding().identity().networkClass());   // I12: the tab shows this session's class only
         // D13: the review modal before signing, when the user asked for it (devnets: off by default).
-        s.reviewer(summary -> !com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState().confirmDevnetTransactions
-                || onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet()));
+        // D13: devnets off by default; public testnets on by default.
+        boolean testnet = s.binding().identity().networkClass() == com.bloxbean.intelliada.idea.joust.host.chain.NetworkIdentity.NetworkClass.TESTNET;
+        s.reviewer(summary -> {
+            var st = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState();
+            if (!(testnet ? st.confirmTestnetTransactions : st.confirmDevnetTransactions)) return true;
+            return onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet());
+        });
         historyTimer.start();
         refreshHistory();
         appendConsole(s.running().stderr().text());

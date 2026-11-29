@@ -264,6 +264,73 @@ public class JoustContractsDevKitPlatformTest extends BasePlatformTestCase {
         });
     }
 
+    /** A witness set ({@code {0: [[vkey, sig]]}}) made outside IntelliAda's signer, with an account's key (test code). */
+    private static String externalWitness(String unsignedCbor, String accountId) throws Exception {
+        var tx = com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(unsignedCbor);
+        byte[] hash = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(tx.body().of(tx.bytes()));
+        var k = JoustAccounts.getInstance().signingKey(accountId, NetworkIdentity.NetworkClass.DEVNET);
+        byte[] sig = com.bloxbean.cardano.client.crypto.config.CryptoConfiguration.INSTANCE.getSigningProvider().signExtended(hash, k.privateKey());
+        var h = java.util.HexFormat.of();
+        return "{\"type\":\"TxWitness ConwayEra\",\"cborHex\":\"a10081825820" + h.formatHex(k.publicKey()) + "5840" + h.formatHex(sig) + "\"}";
+    }
+
+    /** D14a (M3.5): an exported call signed elsewhere and imported lands; a witness over other bytes is refused. */
+    public void testAnExportedCallIsSignedElsewhereAndImported() throws Exception {
+        run("counter-java", 1, r -> {
+            var init = r.deploy(0, "init", args(), HostJson.object());
+            ObjectNode inc = call("action", "increment", args().put("by", "5")).put("instance", init.instance());
+            inc.put("contract", r.contract).put("address", r.address(0));
+            var exported = off(() -> r.s.exportUnsigned(HostJson.object().put("ttlSlots", JoustRunPanel.exportTtl(r.s)).set("call", inc),
+                    r.id(0), List.of()));
+            assertEquals(List.of(r.key(0)), exported.requiredKeys());
+            assertTrue(JoustRunSession.textEnvelope(exported).contains("\"Tx ConwayEra\""));
+            // A witness over something else is refused, and nothing is submitted.
+            String otherTx = "84" + "a2" + "00" + "81" + "825820" + "33".repeat(32) + "00" + "03" + "1903e8" + "a0f5f6";
+            String wrong = externalWitness(otherTx, r.id(0));   // the right key over another body
+            try {
+                off(() -> r.s.importWitnesses(exported.txHash(), List.of(wrong), List.of()));
+                fail("imported a witness over other bytes");
+            } catch (Throwable expected) {
+                assertTrue(String.valueOf(expected.getMessage()), String.valueOf(expected.getMessage()).contains("does not verify"));
+            }
+            String good = externalWitness(exported.unsignedCbor(), r.id(0));
+            var done = off(() -> r.s.importWitnesses(exported.txHash(), List.of(good), List.of()));
+            assertTrue(off(() -> r.s.awaitInclusion(done.txHash(), Duration.ofMinutes(3))));
+            JsonNode state = off(() -> r.s.view(r.contract, init.instance(), null, null));
+            assertTrue(state.toString(), state.toString().contains("5"));
+        });
+    }
+
+    /** D14a (M3.5): a quorum call exported, one key's witness made elsewhere, the other added by IntelliAda on import. */
+    public void testAnExportedQuorumCallTakesOneWitnessFromOutsideAndOneFromIntelliAda() throws Exception {
+        run("council", 2, r -> {
+            ObjectNode members = args();
+            List<String> keys = new ArrayList<>(List.of(r.key(0), r.key(1)));
+            java.util.Collections.sort(keys);
+            var list = members.putArray("members");
+            keys.forEach(list::add);
+            members.put("threshold", "2");
+            ObjectNode pay = HostJson.object();
+            pay.putObject("pay").put("lovelace", "5000000").putArray("assets");
+            var council = r.deploy(0, "open", members, pay);
+            ObjectNode vote = call("action", "vote", args().put("n", "7").put("to", r.key(0))).put("instance", council.instance());
+            vote.putArray("cosigners").add(r.key(1));
+            vote.put("contract", r.contract).put("address", r.address(0));
+            var exported = off(() -> r.s.exportUnsigned(HostJson.object().put("ttlSlots", JoustRunPanel.exportTtl(r.s)).set("call", vote),
+                    r.id(0), List.of(r.id(1))));
+            assertTrue(exported.requiredKeys().containsAll(List.of(r.key(0), r.key(1))));
+            String fromB = externalWitness(exported.unsignedCbor(), r.id(1));
+            try {
+                off(() -> r.s.importWitnesses(exported.txHash(), List.of(fromB), List.of()));
+                fail("submitted without A's signature");
+            } catch (Throwable expected) {
+                assertTrue(String.valueOf(expected.getMessage()), String.valueOf(expected.getMessage()).contains("still needs a signature"));
+            }
+            var done = off(() -> r.s.importWitnesses(exported.txHash(), List.of(fromB), List.of(r.id(0))));
+            assertTrue(off(() -> r.s.awaitInclusion(done.txHash(), Duration.ofMinutes(3))));
+        });
+    }
+
     /** DevKit's faucet: 1000 ADA to {@code address}, then waits until the store shows it. */
     private static void topUp(String admin, String store, String address) throws Exception {
         HttpClient http = HttpClient.newHttpClient();

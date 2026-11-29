@@ -113,9 +113,10 @@ public class JoustRunDevKitPlatformTest extends BasePlatformTestCase {
         bf.setNodeType(NodeType.BLOCKFROST_PREPROD);
         try {
             JoustRunSession.bind(bf);
-            fail("a public network was bound in M3.1b");
+            fail("a public network was bound with public testnets off");
         } catch (Exception expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("later"));
+            // M3.5: Blockfrost preprod is served only behind the opt-in (D14a), off by default.
+            assertTrue(expected.getMessage(), expected.getMessage().contains("public testnets are off"));
         }
     }
 }

@@ -125,11 +125,21 @@ public class JoustRunJournalDevKitPlatformTest extends BasePlatformTestCase {
             assertEquals(body.txHash(), restored.get(0).txHash());
             assertEquals(JournalStore.State.prepared, restored.get(0).state());
             assertNull("restore completed: building is not blocked by the journal", s2.journalBlocks());
-            // The fresh host holds the reservation: the same publication is pending.
+            // The fresh host holds the reservation: the same publication is pending; an init either finds the payer's
+            // inputs held (refused) or, when the payer has other UTxOs, is built without any of the restored body's inputs.
             try {
-                off(() -> s2.build(method, publish.deepCopy()));
-                fail("the restored reservation was not held");
+                JsonNode again = off(() -> s2.build(method, publish.deepCopy())).path("prepared");
+                if (publishing) fail("the restored reservation was not held");
+                var rebuilt = TxCbor.body(TxCbor.transaction(again.path("cbor").textValue().toLowerCase(java.util.Locale.ROOT)));
+                for (String in : rebuilt.inputs()) {
+                    assertFalse("the restored body's input " + in + " was spent again", body.inputs().contains(in));
+                }
+                off(() -> {
+                    s2.discard(again.path("reservation").textValue());
+                    return null;
+                });
             } catch (Throwable expected) {
+                if (expected instanceof AssertionError && !(expected.getCause() instanceof Exception)) throw expected;
                 HostError he = cause(expected);
                 assertNotNull(String.valueOf(expected), he);
                 // A publication is pending; an init finds the payer's inputs held by the restored reservation (the host

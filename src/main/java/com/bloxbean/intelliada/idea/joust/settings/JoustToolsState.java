@@ -41,8 +41,12 @@ public final class JoustToolsState implements PersistentStateComponent<JoustTool
         public String joustCliVersion;
         /** ADR-005 D13: show the review modal before signing a devnet transaction (off by default on devnets). */
         public boolean confirmDevnetTransactions = false;
-        /** ADR-005 D14b: the largest fee IntelliAda signs, in lovelace (also the checker's {@code maxFee}). */
-        public long maxFeeLovelace = 5_000_000;
+        /** ADR-005 D14b: the largest fee IntelliAda signs, in lovelace (also the checker's {@code maxFee}); 3 ADA, at most 10. */
+        public long maxFeeLovelace = 3_000_000;
+        /** ADR-005 D14a: the run panel on public testnets (Blockfrost preprod and preview); off by default. */
+        public boolean allowPublicTestnets = false;
+        /** ADR-005 D13: show the review modal before signing on a public testnet (on by default). */
+        public boolean confirmTestnetTransactions = true;
     }
 
     private Data data = new Data();
