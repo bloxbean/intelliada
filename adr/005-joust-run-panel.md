@@ -1299,6 +1299,33 @@ invariant.
     publication spent the token's UTxO into its reference-script output at the caller's address. The test mints after
     Deploy; whether the host should keep a caller's tokens out of reference-script outputs is JOUST's to decide.
 
+- **E17. M3.5 split: M3.5a now, the live testnet exit with the maintainer (L49).**
+  - **Opt-in and binding (D14a).** Setting **Allow the JOUST run panel on public testnets** (off). With it on, the panel
+    lists Blockfrost preprod and preview configurations; binding requires HTTPS and the configuration's project id
+    (sent only to Blockfrost, D18), refuses a configured magic other than the type's (1 or 2), and identifies the
+    network from the provider's genesis (`publicNetwork`, I13). Mainnet stays refused (M5).
+  - **I13 at signing:** every submission, export and import checks the class's opt-in at that moment; a mainnet session
+    never signs.
+  - **The review** is on by default for public testnets (**Confirm every public-testnet transaction**, one setting for
+    all testnets rather than one per testnet: simpler, and the default is safe).
+  - **Fee (D14b):** the setting now follows D14b, 3 ADA by default with a hard ceiling of 10 (M3.3b3 had shipped 5 and
+    1,000); the session clamps a stored value to the ceiling.
+  - **Export unsigned transaction:** a Call's form, checked by JOUST's checker and reviewed as for signing, with an
+    export TTL of 7,200 slots within the network's maximum; journaled as `exported` before it is saved (I25), as a
+    `cardano-cli` TextEnvelope (`Tx ConwayEra`). Released only by chain evidence or expiry (I30).
+  - **Import witness set:** CBOR hex or a TextEnvelope, holding a CIP-30 witness set (key 0 only, with or without tag
+    258), `cardano-cli`'s key witness (`[0, [vkey, sig]]`), or a whole signed transaction (its key 0 only). Each witness
+    must verify against the body hash and belong to a key the body requires; IntelliAda adds its own witness for each
+    remaining required key it holds (reading only those keys); every required key must then be covered. Spliced (the id
+    must not change), journaled signed, submitted; a node refusal keeps the body (someone else may have submitted it).
+  - **Tests:** `JoustExportImportTest` (the accepted and refused witness forms; the opt-in), `JoustTestnetBindPlatformTest`
+    (HTTPS, project id, magic, mainnet, each refused before any call), and on DevKit an exported call signed elsewhere
+    and imported (a witness over other bytes refused) and an exported quorum call with one witness from outside and one
+    added by IntelliAda.
+  - **Still open (M3.5's exit):** the Counter on preprod and preview with a testnet account and the review modal, and
+    once through export and import. It needs the maintainer's Blockfrost configurations and test ADA, so it is run
+    with the maintainer.
+
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
 | L36 | Bind Yaci DevKit only in M3.1b; Yano after its reads exist (E2) | delegated | 2026-11-26 | M31B-DES-4; bloxbean/yano#269 |
@@ -1314,6 +1341,7 @@ invariant.
 | L46 | M3.3b3 (E14) delivers the panel's write path with the Counter on DevKit (I10, I15, I21 tested there); the other contracts of the M3.3b exit (Java Counter, `bank`, quorum on `HostCouncil`, `dex`, `token`) follow as M3.3b4 through the same paths. The signed transaction is journaled and sent again while valid (#42) | author | 2026-11-28 | E12's convenience rule; one Fable review per PR (L44); the write path is the same for every contract, the remaining exits exercise call kinds |
 | L47 | M3.3b4 (E15): registration evidence comes from the node's own refusal (`StakeKeyRegisteredDELEG`) and is sent to the host per session, with Deploy retrying the publication once; no record is kept. The rest of the M3.3b exit runs on DevKit fixtures copied from JOUST at `01bad1f7` | author | 2026-11-28 | DevKit cannot report registrations; E12's convenience rule; the protocol's evidence-by-message form |
 | L48 | M3.4 is split (E16): M3.4a (#46, DevKit faucet, gutter icons, recorded instances) now; M3.4b (Yano's time, epoch shift, snapshots and rollback, and M3.4's exit) once bloxbean/yano#269 closes. `.jsc` entry points are found lexically until JOUST's `joust/entryPoints` | author | 2026-11-29 | yano#269 open; the non-Yano parts are independent; E12's convenience rule |
+| L49 | M3.5 is split (E17): M3.5a (opt-in, testnet binding, I13 at signing, the review on by default for testnets, D14b's fee, export and import) now; the live preprod and preview exit with the maintainer's configurations and test ADA. One testnet review setting for all testnets. Import adds IntelliAda's witnesses for held keys | author | 2026-11-29 | credentials and test funds are the maintainer's; E12's convenience rule |
 
 ## 10. Review round 1 (head `73969bc`) and where r2 answers it
 
@@ -1511,3 +1539,4 @@ Security and design approved round 8.
 - **r47** (2026-11-28): §12 E14 and L46: M3.3b3 as built (resending, the review modal, Deploy and Call, History); M3.3b4 holds the remaining contract exits.
 - **r48** (2026-11-28): §12 E15 and L47: M3.3b4 as built (registration evidence, #44, the rest of the M3.3b exit on DevKit).
 - **r49** (2026-11-29): §12 E16 and L48: M3.4 split; M3.4a as built (#46, faucet, gutter icons, recorded instances).
+- **r50** (2026-11-29): §12 E17 and L49: M3.5 split; M3.5a as built (testnets behind the opt-in, export and import).
