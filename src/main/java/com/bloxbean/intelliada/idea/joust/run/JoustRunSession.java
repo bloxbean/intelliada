@@ -1333,6 +1333,7 @@ public final class JoustRunSession {
                 if (!awaitInclusion(s.txHash(), settle)) {
                     throw new DeployStopped("the publication of " + id + " did not land on chain in time; Deploy stopped", done, null);
                 }
+                registeredByInclusion(s.txHash());
             }
             progress.step("Creating the instance (init)");
             ObjectNode call = init.deepCopy().put("contract", contract).put("kind", "init").put("address", address);
@@ -1393,6 +1394,25 @@ public final class JoustRunSession {
     }
 
     // ---- recorded instances and the faucet (M3.4a) ---------------------------------------------------------------------
+
+    /**
+     * D15 (M3.5a): a publication that registers stake credentials has landed. Where the provider cannot report
+     * registrations (DevKit's {@code /accounts} has no {@code registered} field), the host counts its own publication
+     * only once it is final; Deploy goes on at inclusion, so the host is told each credential the landed body registers,
+     * with its inclusion slot as evidence (the protocol's {@code registered}, {@code txHash} and {@code slot}).
+     */
+    private void registeredByInclusion(String txHash) throws Exception {
+        if (journal == null) return;
+        var entry = journal.journal().entries().stream().filter(e -> e.txHash().equals(txHash)).findFirst().orElse(null);
+        if (entry == null || entry.inclusion() == null) return;
+        var body = com.bloxbean.intelliada.idea.joust.tx.TxCbor.body(com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(entry.cbor()));
+        for (String p : body.publishes()) {
+            if (!p.startsWith("stakeRegistration:")) continue;
+            ObjectNode reg = HostJson.object().put("credential", p.substring("stakeRegistration:".length()));
+            reg.set("evidence", HostJson.object().put("txHash", txHash).put("slot", entry.inclusion().slot()));
+            call("registered", reg, false);
+        }
+    }
 
     /** Tests: the recorded-instance store to use instead of the user's. */
     static volatile com.bloxbean.intelliada.idea.joust.journal.@Nullable InstanceStore instancesForTests;
