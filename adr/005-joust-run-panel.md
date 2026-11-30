@@ -1326,6 +1326,23 @@ invariant.
     once through export and import. It needs the maintainer's Blockfrost configurations and test ADA, so it is run
     with the maintainer.
 
+- **E18. M3.5a after its Fable review (#48; L50).**
+  - **An import is retried (FAB-41).** Once its witnesses are imported, an exported body is signed and journaled, and is
+    sent again by the timer like a submission (#42) while it is valid; importing again sends it without new witnesses.
+  - **Forget export (FAB-42; E12).** An unsigned export of this session can be forgotten from the panel (**Forget
+    export…**, also offered when its save is cancelled), after a confirmation that whoever holds the file can still
+    submit it. Its reservation settles `discarded` and its inputs are free at once, instead of at `validTo` plus the
+    settlement margin (about 2 h 36 min on a testnet). This relaxes I30 on devnets and testnets only; on mainnet (M5) an
+    export stays held until chain evidence settles it.
+  - **IntelliAda's keys sign only this session's exports (FAB-43; L42).** An exported body read back from the journal
+    after a restart takes external witnesses only; to add IntelliAda's own, export it again.
+  - **Smaller:** a recorded instance is forgotten only once the body that created it is no longer `prepared` (#49,
+    FAB-35); the faucet uses the configuration as bound (FAB-38); waiting for a testnet transaction polls every 5 s, not
+    every second (FAB-45); a stored fee above the ceiling shows as 10 ADA (FAB-46); a bad witness file is named as such.
+  - **Tests (DevKit):** an import whose three POSTs fail is journaled signed and still lands; an unsigned export is
+    forgotten, can no longer be imported, and the same call then lands. `JoustTestnetLivePlatformTest` runs M3.5's exit
+    on preprod or preview, opt-in by environment only.
+
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
 | L36 | Bind Yaci DevKit only in M3.1b; Yano after its reads exist (E2) | delegated | 2026-11-26 | M31B-DES-4; bloxbean/yano#269 |
@@ -1342,6 +1359,7 @@ invariant.
 | L47 | M3.3b4 (E15): registration evidence comes from the node's own refusal (`StakeKeyRegisteredDELEG`) and is sent to the host per session, with Deploy retrying the publication once; no record is kept. The rest of the M3.3b exit runs on DevKit fixtures copied from JOUST at `01bad1f7` | author | 2026-11-28 | DevKit cannot report registrations; E12's convenience rule; the protocol's evidence-by-message form |
 | L48 | M3.4 is split (E16): M3.4a (#46, DevKit faucet, gutter icons, recorded instances) now; M3.4b (Yano's time, epoch shift, snapshots and rollback, and M3.4's exit) once bloxbean/yano#269 closes. `.jsc` entry points are found lexically until JOUST's `joust/entryPoints` | author | 2026-11-29 | yano#269 open; the non-Yano parts are independent; E12's convenience rule |
 | L49 | M3.5 is split (E17): M3.5a (opt-in, testnet binding, I13 at signing, the review on by default for testnets, D14b's fee, export and import) now; the live preprod and preview exit with the maintainer's configurations and test ADA. One testnet review setting for all testnets. Import adds IntelliAda's witnesses for held keys | author | 2026-11-29 | credentials and test funds are the maintainer's; E12's convenience rule |
+| L50 | M3.5a's review fixes (E18): a signed import is sent again like a submission; an unsigned export of this session can be forgotten on devnets and testnets (I30 kept for mainnet); IntelliAda's own keys sign only exports of the current session | author | 2026-11-30 | the Fable review of #48 (FAB-41..43); E12's convenience rule; L42 |
 
 ## 10. Review round 1 (head `73969bc`) and where r2 answers it
 
@@ -1540,3 +1558,4 @@ Security and design approved round 8.
 - **r48** (2026-11-28): §12 E15 and L47: M3.3b4 as built (registration evidence, #44, the rest of the M3.3b exit on DevKit).
 - **r49** (2026-11-29): §12 E16 and L48: M3.4 split; M3.4a as built (#46, faucet, gutter icons, recorded instances).
 - **r50** (2026-11-29): §12 E17 and L49: M3.5 split; M3.5a as built (testnets behind the opt-in, export and import).
+- **r51** (2026-11-30, responds to the Fable review of #48 at `22b0816`): §12 E18 and L50: FAB-41 → a signed import is sent again; FAB-42 → Forget export (I30 relaxed for devnets and testnets); FAB-43 → own keys only for this session's exports; FAB-35, -38, -45, -46 noted.
