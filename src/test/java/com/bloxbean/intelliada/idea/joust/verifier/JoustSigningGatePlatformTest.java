@@ -26,6 +26,17 @@ public class JoustSigningGatePlatformTest extends BasePlatformTestCase {
             assertTrue(gate.why(), gate.maySign());
             assertEquals("5de2e73fb4674a846230cb548335f0e095c3997043fcedfc7fc9c4ed", gate.anchors().get("org.example.counter.Counter").contract().hash());
             assertEquals("every described contract, not a caller's subset", java.util.Set.of("org.example.counter.Counter"), gate.anchors().keySet());
+            // L51: the npm set's verifiers are this reviewed julc-state-verifier jar's scripts.
+            for (var n : NpmBuildAnchors.reviewed()) {
+                if (!n.checkedAgainst().equals("0.1.0-pre3-01bad1f-SNAPSHOT")) continue;
+                for (String v : List.of("OutputVerifier", "MapVerifier")) {
+                    var copies = s.anchorsNamed("META-INF/plutus/" + v + ".plutus.json");
+                    assertEquals(v, 1, copies.size());
+                    String cbor = HostJson.parseResource(copies.get(0).bytes()).path("cborHex").textValue();
+                    assertEquals(v + " of npm set " + n.label(), JoustAnchors.scriptHash(java.util.HexFormat.of().parseHex(cbor)),
+                            n.verifiers().get(v));
+                }
+            }
             ObjectNode other = HostJson.object();
             other.putObject("versions").putObject("engine").put("joust", "0.1.0-other");
             assertFalse(JoustSigningGate.evaluate(JoustVersionPolicy.reviewed(), spec, s, other, 0, 25).maySign());

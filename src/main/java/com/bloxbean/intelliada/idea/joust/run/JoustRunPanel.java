@@ -535,6 +535,8 @@ public final class JoustRunPanel implements Disposable {
     private void applyChoices(@Nullable JoustProjectLayout layout) {
         modules.removeAllItems();
         if (layout != null) for (JoustProjectLayout.GradleModule m : layout.gradleModules()) modules.addItem(new ModuleItem(m.dir()));
+        // npm projects (M3b): their own installed JOUST runs the host.
+        if (layout != null) for (JoustProjectLayout.NpmRoot r : layout.npmRoots()) modules.addItem(new ModuleItem(r.dir()));
         if (layout == null) details.setText("The project could not be read: no JOUST modules to list.");
         nodes.removeAllItems();
         // Only the networks this milestone serves (M31B-CDX-7): DevKit devnets, and Blockfrost preprod and preview once
@@ -562,8 +564,12 @@ public final class JoustRunPanel implements Disposable {
         if (contracts.isEmpty()) details.setText("No built JOUST descriptions in this module: build it first.");
     }
 
-    /** {@code <pkg>.<Contract>} for each {@code build/classes/java/main/META-INF/joust/*.json}, without following links. */
+    /**
+     * {@code <pkg>.<Contract>} for each {@code build/classes/java/main/META-INF/joust/*.json}, without following links; for
+     * an npm project, each contract of {@code build/joust/contracts.json}.
+     */
     static List<String> builtContracts(Path moduleDir) {
+        if (com.bloxbean.intelliada.idea.joust.host.JoustHostService.isNpm(moduleDir)) return npmContracts(moduleDir);
         List<String> out = new ArrayList<>();
         Path dir = moduleDir.resolve("build/classes/java/main/META-INF/joust");
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return out;
@@ -579,6 +585,27 @@ public final class JoustRunPanel implements Disposable {
             // nothing listed
         }
         return out;
+    }
+
+    /** The contracts an npm build lists (a display list only; the host's checks read the fingerprinted bytes). */
+    static List<String> npmContracts(Path moduleDir) {
+        Path f = moduleDir.resolve(com.bloxbean.intelliada.idea.joust.host.NpmBuild.CONTRACTS);
+        try {
+            if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS) || Files.size(f) > 16L * 1024 * 1024) return List.of();
+            List<String> out = new ArrayList<>();
+            for (JsonNode c : com.bloxbean.intelliada.idea.joust.host.HostJson.parseResource(Files.readAllBytes(f))) {
+                JsonNode d = c.path("description");
+                JsonNode x = (d.isTextual() ? com.bloxbean.intelliada.idea.joust.host.HostJson.parseResource(
+                        d.textValue().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : d).path("x-joust");
+                String pkg = x.path("package").textValue(), name = x.path("contract").textValue();
+                if (pkg != null && name != null && (pkg + "." + name).matches("[A-Za-z0-9_.$]{1,300}")) out.add(pkg + "." + name);
+                if (out.size() >= 500) break;
+            }
+            out.sort(null);
+            return out;
+        } catch (IOException | com.bloxbean.intelliada.idea.joust.host.HostJson.Malformed e) {
+            return List.of();
+        }
     }
 
     // ---- host lifecycle -----------------------------------------------------------------------------------------

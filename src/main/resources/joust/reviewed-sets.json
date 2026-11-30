@@ -10,7 +10,53 @@
         "julc-state-host": "ab3e84a26470abea276b0a001fa45079d5938fe0ec2384aecaf0bb42db58ba18",
         "julc-state-verifier": "eb3e14d66bf3d705d5a0cf48937fdf4c0cb9b3818644208a6b848848201d446f"
       },
-      "xJoustVersions": [2]
+      "xJoustVersions": [
+        2
+      ]
+    }
+  ],
+  "npmComment": "ADR-005 D12 npm (M3b, L51): an npm project signs or exports only when the 14 package files its dev host fingerprints are one npm set's, byte for byte, and the build and engine versions are the set's. The verifiers are anchored on the set's script hashes (recorded from that engine and equal to checkedAgainst's julc-state-verifier jar); IntelliAda never runs the engine. integrity is the registry tarballs' (provenance, for M5).",
+  "npmSets": [
+    {
+      "label": "0.1.0-pre3",
+      "built": {
+        "joust": "0.1.0-pre3",
+        "engine": "0.1.0-pre3",
+        "julc": "0.1.0-pre22"
+      },
+      "engine": {
+        "joust": "0.1.0-pre3",
+        "image": "dev",
+        "julc": "0.1.0-pre22"
+      },
+      "files": {
+        "@julclang/joust/bin/joust-host.js": "16a8faa9b0885db94af0a43065f266690cc1aedc12442b3456c418471cb58d13",
+        "@julclang/joust/package.json": "026c37dea0580a41a3a42cd4b4d91a0093e6c73d507789d30690c0a675b45fb5",
+        "@julclang/joust/src/host/frames.js": "5eacb571c9c0e29aa7b648f4f1c101a6f268fd8149e4480869da21b5752a86d3",
+        "@julclang/joust/src/host/guard.js": "15221cac599f79a6678d8889a67439b69ed44d8e8e1f2d8acb7ccf9db7f53b3d",
+        "@julclang/joust/src/host/launch.js": "0d18f2e5a63bc40905428bf32a213fd10cf143b2004c56bf3a991e39c06217c5",
+        "@julclang/joust/src/host/resolve.js": "2ebd3350df0f8a45fd0b8a1ea32bd3100d41540615ee796d8bdb9f3f58395aa9",
+        "@julclang/joust/src/host/transport.js": "4a2e1a53bf0cd9f6cac25223dc528a667464e06b4bc3dfa02d2c727baa2f9d4e",
+        "@julclang/joust/src/host/worker.js": "4c55e5dc0fc2705d16216e765fd2b7d6652533f2a77a9bc3d05b989a3142c3f8",
+        "@julclang/joust-runtime/package.json": "757ee19c55419955417e339d4492feefb618d5274f97587b41d1760b0f406f12",
+        "@julclang/joust-runtime/src/service.js": "ec60edece9ee04278d6408270d9c81578ed8a4745f9b295ea66a38299c7959d6",
+        "@julclang/joust-runtime/src/host-service.js": "7d766db6fcc5a961d67923e2b0bdabe1e6d61e2e3540f72f389e3bbb45b72dd9",
+        "@julclang/joust-runtime/src/exnref.js": "6413d6f70858713b2566d20f4a26a7df0e7737c373f4c9eb51722f81a4d64fba",
+        "@julclang/joust-runtime/engine/joust-runtime.js": "acc0495802b71bf33c617ba8eedc7847a10da26ed3ec7ef979b97f0535d2b671",
+        "@julclang/joust-runtime/engine/joust-runtime.js.wasm": "68755a7edbd8abe021138b67ac6db2b4fbc3ed1070c840fc74168ac1185ff061"
+      },
+      "verifiers": {
+        "OutputVerifier": "dd15fe5da434a91d00aa7f3a6891b77a59cfd4e442506d47189b703d",
+        "MapVerifier": "2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7"
+      },
+      "checkedAgainst": "0.1.0-pre3-01bad1f-SNAPSHOT",
+      "integrity": {
+        "@julclang/joust": "sha512-KRzGuIMcuUIrGJVpam49r8kQAJXDhJS0iarX7tUr1QZmMIEaCqlmkog4nIQhyKik9ZUcdjEVlPIQAfpFvCkJZQ==",
+        "@julclang/joust-runtime": "sha512-m9cmruZv0D0WGLn5wd5r3DJU45XK/CVNLPsXi53QeT7yIjfvfQ56kG1O+A8qqe3nt705rvX7RPX1LXyb7usmbw=="
+      },
+      "xJoustVersions": [
+        2
+      ]
     }
   ]
 }

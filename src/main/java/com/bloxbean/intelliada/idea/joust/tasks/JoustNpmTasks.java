@@ -41,6 +41,18 @@ public final class JoustNpmTasks {
         if (!root.cliInstalled()) throw new Exception("The project's @julclang/joust is not installed (npm install).");
         Path base = JoustForbiddenRoots.baseReal(project);
         if (!JoustRealPaths.isInside(root.cli().toRealPath(), base)) throw new Exception("The project's CLI is not inside the project.");
+        List<String> cmd = new ArrayList<>();
+        cmd.add(validatedNode().toString());
+        cmd.add(root.cli().toString());
+        cmd.addAll(args);
+        return cmd;
+    }
+
+    /**
+     * The user's validated Node (ADR-004 D4), re-checked now: its path and identity must be the ones validated in Settings,
+     * or an exception names why. Shared by the CLI and the npm dev host (ADR-005 D11).
+     */
+    public static Path validatedNode() throws Exception {
         JoustToolsState state = JoustToolsState.getInstance();
         var node = JoustToolValidator.checkNode(state.getState().nodePath, JoustForbiddenRoots.ofOpenProjects(), JoustPaths.Flavor.current());
         if (!node.ok()) throw new Exception(node.error());
@@ -48,11 +60,7 @@ public final class JoustNpmTasks {
         if (expected == null || !expected.equals(JoustToolValidator.identityOf(node.realPath()))) {
             throw new Exception("Node changed since it was validated: validate it again in Settings | Tools | JOUST.");
         }
-        List<String> cmd = new ArrayList<>();
-        cmd.add(node.realPath().toString());
-        cmd.add(root.cli().toString());
-        cmd.addAll(args);
-        return cmd;
+        return node.realPath();
     }
 
     /** Runs the CLI for a live guard, blocking. Cancelled (and nothing started) when the guard is not live. */
