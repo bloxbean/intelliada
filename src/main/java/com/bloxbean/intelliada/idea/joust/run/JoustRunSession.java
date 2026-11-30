@@ -1357,21 +1357,40 @@ public final class JoustRunSession {
 
     /**
      * Re-checks the recorded instances of {@code contract} against the chain (I17's re-check, M3.4a): one the host can
-     * read is kept; one the host refuses to read (closed, or no longer on this chain) is forgotten; any other failure
-     * keeps it. Returns the instances kept.
+     * read is kept; one the host refuses to read (closed, or no longer on this chain) is forgotten, unless the
+     * transaction that created it is still journaled as not yet on chain (FAB-35: an {@code init} in flight is not
+     * readable yet); any other failure keeps it. Returns the instances kept.
      */
     public java.util.List<String> recheckRecorded(String contract) throws Exception {
         java.util.List<String> kept = new java.util.ArrayList<>();
-        for (String instance : recorded(contract)) {
+        for (var r : instances().list(binding.identity().chainKey(), running.moduleDir())) {
+            if (!r.contract().equals(contract)) continue;
+            String instance = r.instance();
             try {
                 view(contract, instance, null, null);
                 kept.add(instance);
             } catch (HostError e) {
-                if (e.kind().equals("refusal")) instances().forget(binding.identity().chainKey(), running.moduleDir(), contract, instance);
-                else kept.add(instance);
+                if (e.kind().equals("refusal") && !inFlight(r.txHash())) {
+                    instances().forget(binding.identity().chainKey(), running.moduleDir(), contract, instance);
+                } else {
+                    kept.add(instance);
+                }
             }
         }
         return kept;
+    }
+
+    /** Whether {@code txHash} is journaled and not yet seen on chain (FAB-35); an unreadable journal counts as in flight. */
+    private boolean inFlight(String txHash) {
+        if (journal == null) return false;
+        try {
+            for (var e : journal.journal().entries()) {
+                if (e.txHash().equals(txHash) && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) return true;
+            }
+            return false;
+        } catch (Exception unreadable) {
+            return true;   // keep the record: forgetting is the step that loses something
+        }
     }
 
     /**
@@ -1384,7 +1403,8 @@ public final class JoustRunSession {
         }
         if (ada < 2 || ada > 1_000_000) throw new IllegalArgumentException("fund between 2 and 1,000,000 ADA");
         if (!address.matches("addr_test1[0-9a-z]{20,200}")) throw new IllegalArgumentException("not a test address");
-        URI u = URI.create(binding.node().getApiEndpoint());
+        checkBinding();   // FAB-38: the configuration as bound, not as edited since
+        URI u = URI.create(String.valueOf(binding.bound().endpoint()));
         String admin = (faucetForTests != null ? faucetForTests : u.getScheme() + "://" + u.getHost() + ":10000") + "/local-cluster/api/addresses/topup";
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
         long[] parts = {ada / 2, ada - ada / 2};

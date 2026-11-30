@@ -125,6 +125,8 @@ public class JoustPanelDevKitPlatformTest extends BasePlatformTestCase {
             JoustRunSession.Submitted init = deployed.get(deployed.size() - 1);
             assertNotNull(init.instance());
             assertTrue("the init's instance is recorded (D15 Persistence)", s1.recorded(contract).contains(init.instance()));
+            // FAB-35: a re-check while the init may still be in flight keeps the instance.
+            assertTrue("an instance in flight is kept on re-check", off(() -> s1.recheckRecorded(contract)).contains(init.instance()));
             assertTrue(off(() -> s1.awaitInclusion(init.txHash(), Duration.ofMinutes(3))));
             JoustReview.Summary initReview = reviewed.get(reviewed.size() - 1);
             assertEquals(init.txHash(), initReview.txHash());
