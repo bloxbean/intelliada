@@ -1342,6 +1342,10 @@ invariant.
   - **Tests (DevKit):** an import whose three POSTs fail is journaled signed and still lands; an unsigned export is
     forgotten, can no longer be imported, and the same call then lands. `JoustTestnetLivePlatformTest` runs M3.5's exit
     on preprod or preview, opt-in by environment only.
+  - **M3.5's exit on preprod: done (2026-11-30).** The Counter deployed, incremented, incremented once through export
+    and import, and closed on Blockfrost preprod, with the testnet review on (four transactions reviewed). A
+    faucet-funded account holds one UTxO, and `init` needs a seed input plus separate collateral, so the test splits the
+    account first. A **Split funds** step in the panel is a follow-up (#50). **Preview remains.**
 
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
@@ -1559,3 +1563,4 @@ Security and design approved round 8.
 - **r49** (2026-11-29): §12 E16 and L48: M3.4 split; M3.4a as built (#46, faucet, gutter icons, recorded instances).
 - **r50** (2026-11-29): §12 E17 and L49: M3.5 split; M3.5a as built (testnets behind the opt-in, export and import).
 - **r51** (2026-11-30, responds to the Fable review of #48 at `22b0816`): §12 E18 and L50: FAB-41 → a signed import is sent again; FAB-42 → Forget export (I30 relaxed for devnets and testnets); FAB-43 → own keys only for this session's exports; FAB-35, -38, -45, -46 noted.
+- **r52** (2026-11-30): §12 E18: M3.5's exit on preprod done; preview remains; Split funds as a follow-up (#50).
