@@ -247,10 +247,11 @@ public final class JoustRunSession {
             throws NetworkIdentity.Refused, InterruptedException {
         Bound bound = Bound.of(node);
         NodeType t = bound.type();
+        if (t == NodeType.BLOCKFROST_PREPROD || t == NodeType.BLOCKFROST_PREVIEW) return bindTestnet(node, bound, stored);   // M3.5
         if (t != NodeType.YaciDevKit && t != NodeType.LocalYaciDevKit) {
             throw new NetworkIdentity.Refused(t == NodeType.Yano
                     ? "Yano devnets are not served by the run panel yet (ADR-005 G3.4)"
-                    : "the run panel serves Yaci DevKit devnets in this version; public testnets come later");
+                    : "the run panel serves Yaci DevKit devnets and Blockfrost preprod and preview");
         }
         String endpoint = bound.endpoint();
         if (endpoint == null || endpoint.isBlank()) throw new NetworkIdentity.Refused("the node configuration has no API endpoint");
@@ -278,6 +279,46 @@ public final class JoustRunSession {
         } catch (NumberFormatException e) {
             throw new NetworkIdentity.Refused("the node configuration's protocol magic is not a 32-bit number");
         }
+    }
+
+    /** D14a (M3.5): whether the user turned on the run panel for public testnets. */
+    static boolean testnetsAllowed() {
+        try {
+            return com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState().allowPublicTestnets;
+        } catch (RuntimeException noApplication) {
+            return false;
+        }
+    }
+
+    static final String TESTNETS_OFF = "public testnets are off: turn on Settings | Tools | JOUST, \"Allow the JOUST run panel on public "
+            + "testnets\"";
+
+    /**
+     * D14, D14a (M3.5): Blockfrost preprod (magic 1) or preview (magic 2), over HTTPS with the configuration's project id
+     * (it stays in IntelliAda, D18), behind the opt-in; the provider's genesis must be the configured network's (I13).
+     */
+    private static Binding bindTestnet(RemoteNode node, Bound bound, java.util.function.Supplier<java.util.List<RemoteNode>> stored)
+            throws NetworkIdentity.Refused, InterruptedException {
+        if (!testnetsAllowed()) throw new NetworkIdentity.Refused(TESTNETS_OFF);
+        long magic = bound.type() == NodeType.BLOCKFROST_PREPROD ? 1L : 2L;
+        if (bound.magic() != null && !bound.magic().isBlank() && configuredMagic(bound.magic()) != magic) {
+            throw new NetworkIdentity.Refused("the configuration's protocol magic is not " + (magic == 1 ? "preprod's (1)" : "preview's (2)"));
+        }
+        String endpoint = bound.endpoint() == null ? "" : bound.endpoint().trim();
+        URI u;
+        try {
+            u = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new NetworkIdentity.Refused("the configuration's endpoint is not a URL");
+        }
+        if (!"https".equals(u.getScheme()) || u.getHost() == null) throw new NetworkIdentity.Refused("a public network's endpoint must be HTTPS");
+        String projectId = node.getAuthKey();
+        if (projectId == null || projectId.isBlank()) throw new NetworkIdentity.Refused("the Blockfrost configuration has no project id");
+        BlockfrostApi api = new BlockfrostApi(endpoint, projectId.trim(), Duration.ofSeconds(20));
+        NetworkIdentity.Identity id = NetworkIdentity.publicNetwork(api, magic);
+        String changed = configChange(bound, stored.get());
+        if (changed != null) throw new NetworkIdentity.Refused(changed + " while it was being bound; start again");
+        return new Binding(node, bound, id, api);
     }
 
     private static @Nullable JsonNode adminDevnet(String base) throws InterruptedException {
@@ -651,14 +692,16 @@ public final class JoustRunSession {
     /** Tests: the checker to run instead of the plugin's bundled one (a test JVM is not the IDE's JBR 25). */
     static volatile com.bloxbean.intelliada.idea.joust.verifier.@Nullable JoustChecker checkerForTests;
 
-    /** The default largest fee IntelliAda signs (D14b); the user's setting replaces it. */
-    public static final long MAX_FEE = 5_000_000;
+    /** The default largest fee IntelliAda signs (D14b: 3 ADA); the user's setting replaces it, up to {@link #FEE_CEILING}. */
+    public static final long MAX_FEE = 3_000_000;
+    /** D14b's hard ceiling: 10 ADA. */
+    public static final long FEE_CEILING = 10_000_000;
 
     /** D14b: the user's largest fee, in lovelace. */
     static long maxFee() {
         try {
             long v = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState().maxFeeLovelace;
-            return v > 0 ? v : MAX_FEE;
+            return v > 0 ? Math.min(v, FEE_CEILING) : MAX_FEE;
         } catch (RuntimeException noApplication) {
             return MAX_FEE;
         }
@@ -699,9 +742,38 @@ public final class JoustRunSession {
      */
     @org.jetbrains.annotations.ApiStatus.Internal   // the panel's write path wires it in M3.3b3
     public @Nullable Submitted submit(String method, ObjectNode params, String callerId, java.util.List<String> coSignerIds) throws Exception {
+        return (Submitted) handOut(method, params, callerId, coSignerIds, false);
+    }
+
+    /** An exported, unsigned transaction (D14a): its id, reservation, CBOR, the keys it needs, validity, and instance. */
+    public record Exported(String txHash, String reservation, String unsignedCbor, java.util.List<String> requiredKeys, long validTo,
+                           @Nullable String instance) {
+    }
+
+    /**
+     * D14a's <b>Export unsigned transaction</b> (M3.5): built, checked by JOUST's checker and reviewed exactly as for
+     * {@link #submit}, then journaled as exported (I25) instead of signed. It is released only by chain evidence or
+     * expiry (I30): whoever holds it may submit it. {@link #importWitnesses} signs and submits it here.
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public Exported exportUnsigned(ObjectNode params, String callerId, java.util.List<String> coSignerIds) throws Exception {
+        return (Exported) handOut("prepare", params, callerId, coSignerIds, true);
+    }
+
+    private @Nullable Object handOut(String method, ObjectNode params, String callerId, java.util.List<String> coSignerIds, boolean export)
+            throws Exception {
         synchronized (clock) {
             String gate = signingDisabled();
             if (gate != null) throw new NetworkIdentity.Refused("signing is not possible on this session: " + gate);
+            // I13 at signing: the class's opt-in is on now (D14a); mainnet waits for M5.
+            switch (binding.identity().networkClass()) {
+                case MAINNET -> throw new NetworkIdentity.Refused("the run panel does not sign on mainnet (ADR-005 M5)");
+                case TESTNET -> {
+                    if (!testnetsAllowed()) throw new NetworkIdentity.Refused(TESTNETS_OFF);
+                }
+                default -> {
+                }
+            }
             if (journal == null) throw new NetworkIdentity.Refused(journalBlocks());
             String contract = method.equals("publish") ? params.path("contract").textValue() : params.path("call").path("contract").textValue();
             JsonNode result = build(method, params);
@@ -741,7 +813,7 @@ public final class JoustRunSession {
                 }
                 java.util.Set<String> missing = new java.util.LinkedHashSet<>(required);
                 missing.removeAll(names.keySet());
-                if (!missing.isEmpty()) {
+                if (!export && !missing.isEmpty()) {   // an export is signed elsewhere
                     throw new NetworkIdentity.Refused("the transaction needs a signature from a key IntelliAda does not hold ("
                             + String.join(", ", missing) + "); choose that account as a co-signer");
                 }
@@ -762,6 +834,21 @@ public final class JoustRunSession {
                                 body.validFrom(), body.validTo(), who, u.getMessage());
                     }
                     if (!review.approve(summary)) throw new NetworkIdentity.Refused("declined in the review");
+                }
+                if (export) {
+                    var entry = new com.bloxbean.intelliada.idea.joust.journal.JournalStore.Entry(reservation, body.txHash(), cbor,
+                            body.validFrom(), body.validTo(), com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.approvalPending,
+                            binding.node().getId(), com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared, null, null,
+                            java.util.List.of(), label(method, params) + " (exported)");
+                    long tip = lastTip.get();
+                    journal.admit(entry, tip, request.path("now").asLong(tip));   // I25: journaled before it leaves IntelliAda
+                    journal.handedOut(reservation, com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.exported);
+                    handedOut = true;
+                    String inst = prepared.path("instance").textValue();
+                    if ("init".equals(params.path("call").path("kind").textValue()) && inst != null) {
+                        recordInstance(contract, inst, body.txHash(), label(method, params));
+                    }
+                    return new Exported(body.txHash(), reservation, cbor, java.util.List.copyOf(required), body.validTo(), inst);
                 }
                 java.util.List<com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.SigningKey> keys = new java.util.ArrayList<>();
                 String signed;
@@ -901,6 +988,184 @@ public final class JoustRunSession {
         return out;
     }
 
+    /**
+     * D14a's <b>Import witness set</b> (M3.5): signs and submits an exported transaction. Only vkey witnesses are taken
+     * (key 0), each verified against the body hash and belonging to a key the body requires; IntelliAda adds its own
+     * witness for each remaining required key it holds ({@code signerIds}); every required key must then be covered. The
+     * witnesses are spliced (the id must not change), the signed transaction journaled, and submitted. A node refusal
+     * keeps the body (it was handed out: someone else may have submitted it; I30).
+     *
+     * @param witnessSets each as CBOR hex or a TextEnvelope JSON ({@code cborHex})
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public Submitted importWitnesses(String txHash, java.util.List<String> witnessSets, java.util.List<String> signerIds) throws Exception {
+        synchronized (clock) {
+            String gate = signingDisabled();
+            if (gate != null) throw new NetworkIdentity.Refused("signing is not possible on this session: " + gate);
+            if (journal == null) throw new NetworkIdentity.Refused(journalBlocks());
+            if (binding.identity().networkClass() == NetworkIdentity.NetworkClass.MAINNET) {
+                throw new NetworkIdentity.Refused("the run panel does not sign on mainnet (ADR-005 M5)");
+            }
+            if (binding.identity().networkClass() == NetworkIdentity.NetworkClass.TESTNET && !testnetsAllowed()) {
+                throw new NetworkIdentity.Refused(TESTNETS_OFF);
+            }
+            var entry = journal.journal().entries().stream().filter(e -> e.txHash().equals(txHash)).findFirst()
+                    .orElseThrow(() -> new NetworkIdentity.Refused("no exported transaction " + txHash + " in this session's journal"));
+            if (entry.handout() != com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.exported
+                    || entry.state() != com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) {
+                throw new NetworkIdentity.Refused("that transaction is not an exported one still waiting for its signatures");
+            }
+            var tx = com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(entry.cbor());
+            if (signed(tx)) return postImported(txHash, entry.reservation(), tx.bytes());   // M35A-FAB-41: a retry sends it again
+            var body = com.bloxbean.intelliada.idea.joust.tx.TxCbor.body(tx);
+            var node = new com.bloxbean.intelliada.idea.joust.host.chain.NodeChain(binding.api().copy(), binding.identity().networkId());
+            var required = com.bloxbean.intelliada.idea.joust.sign.JoustSigner.requiredKeys(body, node::address);
+            byte[] hash = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(tx.body().of(tx.bytes()));
+            var signing = com.bloxbean.cardano.client.crypto.config.CryptoConfiguration.INSTANCE.getSigningProvider();
+            java.util.List<com.bloxbean.intelliada.idea.joust.tx.TxSplice.VkeyWitness> witnesses = new java.util.ArrayList<>();
+            java.util.Set<String> covered = new java.util.LinkedHashSet<>();
+            for (String text : witnessSets) {
+                java.util.List<com.bloxbean.intelliada.idea.joust.tx.TxCbor.ImportedWitness> parsed;
+            try {
+                parsed = com.bloxbean.intelliada.idea.joust.tx.TxCbor.importedWitnesses(witnessBytes(text));
+            } catch (com.bloxbean.intelliada.idea.joust.tx.TxCbor.Malformed m) {
+                throw new NetworkIdentity.Refused("a witness file is not a witness set (" + m.getMessage() + ")");   // FAB-46
+            }
+            for (var w : parsed) {
+                    String key = java.util.HexFormat.of().formatHex(com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(w.vkey()));
+                    if (!required.contains(key)) throw new NetworkIdentity.Refused("a witness is for key " + key + ", which the transaction does not require");
+                    if (!signing.verify(w.signature(), hash, w.vkey())) throw new NetworkIdentity.Refused("the witness for key " + key + " does not verify");
+                    if (covered.add(key)) witnesses.add(new com.bloxbean.intelliada.idea.joust.tx.TxSplice.VkeyWitness(w.vkey(), w.signature()));
+                }
+            }
+            var accounts = com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.getInstance();
+            java.util.List<com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.SigningKey> keys = new java.util.ArrayList<>();
+            // Only accounts whose key the body requires and the import does not cover: no other key is read.
+            java.util.List<String> needed = new java.util.ArrayList<>();
+            // M35A-FAB-43 (L42): IntelliAda's own keys sign only a body this session exported, never one read back from disk.
+            boolean ours = journal.settlement().exportedHere(entry.reservation());
+            for (var a : ours ? signers() : java.util.List.<com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.Entry>of()) {
+                String k = com.bloxbean.intelliada.idea.joust.sign.JoustSigner.paymentKey(a.address);
+                if (signerIds.contains(a.id) && k != null && required.contains(k) && !covered.contains(k)) needed.add(a.id);
+            }
+            try {
+                for (String id : needed) {
+                    var k = accounts.signingKey(id, binding.identity().networkClass());
+                    keys.add(k);
+                    if (required.contains(k.fingerprint()) && covered.add(k.fingerprint())) {
+                        byte[] sig = signing.signExtended(hash, k.privateKey());
+                        if (!signing.verify(sig, hash, k.publicKey())) throw new NetworkIdentity.Refused("a signature did not verify");
+                        witnesses.add(new com.bloxbean.intelliada.idea.joust.tx.TxSplice.VkeyWitness(k.publicKey(), sig));
+                    }
+                }
+            } finally {
+                for (var k : keys) java.util.Arrays.fill(k.privateKey(), (byte) 0);
+            }
+            java.util.Set<String> missing = new java.util.LinkedHashSet<>(required);
+            missing.removeAll(covered);
+            if (!missing.isEmpty()) {
+                throw new NetworkIdentity.Refused("the transaction still needs a signature from " + String.join(", ", missing) + "; nothing was submitted"
+                        + (ours ? "" : ". It was exported before this session, so IntelliAda adds none of its own; export it again to sign with IntelliAda's keys"));
+            }
+            byte[] signedBytes = com.bloxbean.intelliada.idea.joust.tx.TxSplice.splice(tx, witnesses);
+            if (!com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(signedBytes).txHash().equals(txHash)) {
+                throw new NetworkIdentity.Refused("the witnesses would change the transaction's id");
+            }
+            String signedHex = java.util.HexFormat.of().formatHex(signedBytes);
+            journal.journal().update(entry.reservation(), e -> new com.bloxbean.intelliada.idea.joust.journal.JournalStore.Entry(e.reservation(),
+                    e.txHash(), signedHex, e.validFrom(), e.validTo(), e.handout(), e.node(), e.state(), e.slot(), e.inclusion(), e.events(),
+                    e.label()).withEvent("signed (imported)"));
+            return postImported(txHash, entry.reservation(), signedBytes);
+        }
+    }
+
+    private static boolean signed(com.bloxbean.intelliada.idea.joust.tx.TxCbor.Tx tx) throws Exception {
+        return com.bloxbean.intelliada.idea.joust.tx.TxCbor.witnessEntries(tx).stream().anyMatch(w -> w.key() == 0);
+    }
+
+    /** Sends an imported, signed transaction (journaled first); an unknown outcome is sent again by the timer (FAB-41). */
+    private Submitted postImported(String txHash, String reservation, byte[] signedBytes) throws Exception {
+        String id = null;
+        for (int attempt = 1; id == null; attempt++) {
+            try {
+                id = post(signedBytes);
+            } catch (BlockfrostApi.NodeRefused refused) {
+                throw new NetworkIdentity.Refused(refused.getMessage() + ". It was exported, so it may have been submitted "
+                        + "elsewhere: it stays reserved until it lands or expires");
+            } catch (BlockfrostApi.Failed unknown) {
+                if (attempt >= SUBMIT_ATTEMPTS) {
+                    throw new NetworkIdentity.Refused("the submission's outcome is unknown (" + unknown.getMessage()
+                            + "); it is signed and journaled, and is sent again while it is valid (or import again to retry now)");
+                }
+                Thread.sleep(1_000L * attempt);
+            }
+        }
+        if (!id.equals(txHash)) throw new NetworkIdentity.Refused("the node answered another transaction id (" + id + ")");
+        return new Submitted(txHash, reservation, null, null);
+    }
+
+    /** Whether an exported transaction's witnesses were already imported (it is signed and only needs sending; FAB-41). */
+    public boolean importedAlready(String txHash) throws Exception {
+        if (journal == null) return false;
+        for (var e : journal.journal().entries()) {
+            if (e.txHash().equals(txHash)) return signed(com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(e.cbor()));
+        }
+        return false;
+    }
+
+    /** The exports of this session still unsigned and prepared: the ones {@link #forgetExport} may release (FAB-42). */
+    public java.util.List<String> forgettableExports() throws Exception {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (journal == null) return out;
+        for (var e : journal.journal().entries()) {
+            if (e.handout() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.exported
+                    && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared
+                    && journal.settlement().exportedHere(e.reservation())
+                    && !signed(com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(e.cbor()))) out.add(e.txHash());
+        }
+        return out;
+    }
+
+    /**
+     * M35A-FAB-42 (E12): forgets an export of this session that was never signed here, releasing its inputs now instead
+     * of at expiry. Devnets and testnets only. If someone still submits the file, a later call may conflict.
+     */
+    public void forgetExport(String txHash) throws Exception {
+        synchronized (clock) {
+            if (journal == null) throw new NetworkIdentity.Refused(journalBlocks());
+            if (binding.identity().networkClass() == NetworkIdentity.NetworkClass.MAINNET) {
+                throw new NetworkIdentity.Refused("an export on mainnet is held until chain evidence settles it (I30)");
+            }
+            if (!forgettableExports().contains(txHash)) {
+                throw new NetworkIdentity.Refused("only an unsigned export of this session that is not on chain is forgotten");
+            }
+            var entry = journal.journal().entries().stream().filter(e -> e.txHash().equals(txHash)).findFirst().orElseThrow();
+            journal.settlement().forgetExport(entry.reservation());
+        }
+    }
+
+    /** A witness set as given: CBOR hex, or a TextEnvelope JSON whose {@code cborHex} is it (cardano-cli, wallets). */
+    static byte[] witnessBytes(String text) throws NetworkIdentity.Refused {
+        String t = text == null ? "" : text.strip();
+        if (t.length() > 200_000) throw new NetworkIdentity.Refused("the witness set is too large");
+        if (t.startsWith("{")) {
+            try {
+                JsonNode n = HostJson.parse(t.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                t = n.path("cborHex").asText("");
+            } catch (Exception e) {
+                throw new NetworkIdentity.Refused("the witness file is neither CBOR hex nor a TextEnvelope");
+            }
+        }
+        if (!t.matches("(?:[0-9a-fA-F]{2})+")) throw new NetworkIdentity.Refused("the witness set is not CBOR hex");
+        return java.util.HexFormat.of().parseHex(t.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** The exported transaction as a {@code cardano-cli} TextEnvelope (D14a). */
+    public static String textEnvelope(Exported e) throws Exception {
+        return HostJson.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(HostJson.object().put("type", "Tx ConwayEra")
+                .put("description", "Unsigned (IntelliAda JOUST); needs " + String.join(", ", e.requiredKeys())).put("cborHex", e.unsignedCbor()));
+    }
+
     /** Discards a body never handed out; null when it was discarded (or there was none), else why not. */
     private @Nullable String discardQuietly(@Nullable String reservation) {
         if (reservation == null || journal == null) return null;
@@ -985,7 +1250,8 @@ public final class JoustRunSession {
                     }
                 }
             }
-            Thread.sleep(1_000);
+            // A public provider's quota (M35A-FAB-45): a testnet block is about every 20 s, so a pass every 5 s.
+            Thread.sleep(binding.identity().networkClass() == NetworkIdentity.NetworkClass.TESTNET ? 5_000 : 1_000);
         }
         return false;
     }
@@ -1067,6 +1333,7 @@ public final class JoustRunSession {
                 if (!awaitInclusion(s.txHash(), settle)) {
                     throw new DeployStopped("the publication of " + id + " did not land on chain in time; Deploy stopped", done, null);
                 }
+                registeredByInclusion(s.txHash());
             }
             progress.step("Creating the instance (init)");
             ObjectNode call = init.deepCopy().put("contract", contract).put("kind", "init").put("address", address);
@@ -1128,6 +1395,25 @@ public final class JoustRunSession {
 
     // ---- recorded instances and the faucet (M3.4a) ---------------------------------------------------------------------
 
+    /**
+     * D15 (M3.5a): a publication that registers stake credentials has landed. Where the provider cannot report
+     * registrations (DevKit's {@code /accounts} has no {@code registered} field), the host counts its own publication
+     * only once it is final; Deploy goes on at inclusion, so the host is told each credential the landed body registers,
+     * with its inclusion slot as evidence (the protocol's {@code registered}, {@code txHash} and {@code slot}).
+     */
+    private void registeredByInclusion(String txHash) throws Exception {
+        if (journal == null) return;
+        var entry = journal.journal().entries().stream().filter(e -> e.txHash().equals(txHash)).findFirst().orElse(null);
+        if (entry == null || entry.inclusion() == null) return;
+        var body = com.bloxbean.intelliada.idea.joust.tx.TxCbor.body(com.bloxbean.intelliada.idea.joust.tx.TxCbor.transaction(entry.cbor()));
+        for (String p : body.publishes()) {
+            if (!p.startsWith("stakeRegistration:")) continue;
+            ObjectNode reg = HostJson.object().put("credential", p.substring("stakeRegistration:".length()));
+            reg.set("evidence", HostJson.object().put("txHash", txHash).put("slot", entry.inclusion().slot()));
+            call("registered", reg, false);
+        }
+    }
+
     /** Tests: the recorded-instance store to use instead of the user's. */
     static volatile com.bloxbean.intelliada.idea.joust.journal.@Nullable InstanceStore instancesForTests;
 
@@ -1154,21 +1440,40 @@ public final class JoustRunSession {
 
     /**
      * Re-checks the recorded instances of {@code contract} against the chain (I17's re-check, M3.4a): one the host can
-     * read is kept; one the host refuses to read (closed, or no longer on this chain) is forgotten; any other failure
-     * keeps it. Returns the instances kept.
+     * read is kept; one the host refuses to read (closed, or no longer on this chain) is forgotten, unless the
+     * transaction that created it is still journaled as not yet on chain (FAB-35: an {@code init} in flight is not
+     * readable yet); any other failure keeps it. Returns the instances kept.
      */
     public java.util.List<String> recheckRecorded(String contract) throws Exception {
         java.util.List<String> kept = new java.util.ArrayList<>();
-        for (String instance : recorded(contract)) {
+        for (var r : instances().list(binding.identity().chainKey(), running.moduleDir())) {
+            if (!r.contract().equals(contract)) continue;
+            String instance = r.instance();
             try {
                 view(contract, instance, null, null);
                 kept.add(instance);
             } catch (HostError e) {
-                if (e.kind().equals("refusal")) instances().forget(binding.identity().chainKey(), running.moduleDir(), contract, instance);
-                else kept.add(instance);
+                if (e.kind().equals("refusal") && !inFlight(r.txHash())) {
+                    instances().forget(binding.identity().chainKey(), running.moduleDir(), contract, instance);
+                } else {
+                    kept.add(instance);
+                }
             }
         }
         return kept;
+    }
+
+    /** Whether {@code txHash} is journaled and not yet seen on chain (FAB-35); an unreadable journal counts as in flight. */
+    private boolean inFlight(String txHash) {
+        if (journal == null) return false;
+        try {
+            for (var e : journal.journal().entries()) {
+                if (e.txHash().equals(txHash) && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) return true;
+            }
+            return false;
+        } catch (Exception unreadable) {
+            return true;   // keep the record: forgetting is the step that loses something
+        }
     }
 
     /**
@@ -1181,7 +1486,8 @@ public final class JoustRunSession {
         }
         if (ada < 2 || ada > 1_000_000) throw new IllegalArgumentException("fund between 2 and 1,000,000 ADA");
         if (!address.matches("addr_test1[0-9a-z]{20,200}")) throw new IllegalArgumentException("not a test address");
-        URI u = URI.create(binding.node().getApiEndpoint());
+        checkBinding();   // FAB-38: the configuration as bound, not as edited since
+        URI u = URI.create(String.valueOf(binding.bound().endpoint()));
         String admin = (faucetForTests != null ? faucetForTests : u.getScheme() + "://" + u.getHost() + ":10000") + "/local-cluster/api/addresses/topup";
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
         long[] parts = {ada / 2, ada - ada / 2};

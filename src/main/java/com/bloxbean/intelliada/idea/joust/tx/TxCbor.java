@@ -141,6 +141,66 @@ public final class TxCbor {
         return out;
     }
 
+    /** One imported vkey witness: the 32-byte verification key and its 64-byte signature (D14a, M3.5). */
+    public record ImportedWitness(byte[] vkey, byte[] signature) {
+    }
+
+    /**
+     * D14a's import (M3.5): the vkey witnesses of what an external signer returned, only ever key 0. Accepted forms: a
+     * witness set ({@code {0: [[vkey, sig], ...]}}, the set with or without tag 258), as CIP-30's {@code signTx} returns
+     * it, which must hold nothing but vkey witnesses; {@code cardano-cli}'s key witness ({@code [0, [vkey, sig]]}); or a
+     * whole signed transaction, whose vkey witnesses alone are taken. Nothing may follow the item.
+     */
+    public static List<ImportedWitness> importedWitnesses(byte[] cbor) throws Malformed {
+        Reader r = new Reader(cbor);
+        Head h = r.head();
+        List<ImportedWitness> out = new java.util.ArrayList<>();
+        if (h.major == 5) {
+            vkeysOf(r, h, out, true);
+        } else if (h.major == 4 && !h.indefinite && h.value == 2) {
+            if (r.unsigned() != 0) throw new Malformed("only a vkey witness is imported (not a bootstrap witness)");
+            out.add(vkeyPair(r));
+        } else if (h.major == 4 && (h.indefinite || h.value == 3 || h.value == 4)) {
+            r.skip(1);   // the body
+            Head w = r.head();
+            if (w.major != 5) throw new Malformed("the transaction's witness set is a CBOR map");
+            vkeysOf(r, w, out, false);
+            while (h.indefinite ? !r.peekBreak() : r.pos < cbor.length) r.skip(1);   // is_valid, auxiliary data
+            if (h.indefinite) r.expectBreak();
+        } else {
+            throw new Malformed("not a witness set, a key witness or a signed transaction");
+        }
+        if (r.pos != cbor.length) throw new Malformed("bytes follow the witnesses");
+        if (out.isEmpty()) throw new Malformed("it holds no vkey witness");
+        if (out.size() > 64) throw new Malformed("more than 64 witnesses");
+        return out;
+    }
+
+    private static void vkeysOf(Reader r, Head map, List<ImportedWitness> out, boolean only) throws Malformed {
+        for (long i = 0; map.indefinite ? !r.peekBreak() : i < map.value; i++) {
+            long key = r.unsigned();
+            if (key == 0) {
+                Head a = r.setHead();
+                for (long j = 0; a.indefinite ? !r.peekBreak() : j < a.value; j++) out.add(vkeyPair(r));
+                if (a.indefinite) r.expectBreak();
+            } else if (only) {
+                throw new Malformed("only vkey witnesses (key 0) are imported; this witness set also holds key " + key);
+            } else {
+                r.skip(1);
+            }
+        }
+        if (map.indefinite) r.expectBreak();
+    }
+
+    private static ImportedWitness vkeyPair(Reader r) throws Malformed {
+        Head p = r.head();
+        if (p.major != 4 || p.indefinite || p.value != 2) throw new Malformed("a vkey witness is [vkey, signature]");
+        byte[] vkey = r.byteString(), sig = r.byteString();
+        if (vkey.length != 32) throw new Malformed("a verification key is 32 bytes");
+        if (sig.length != 64) throw new Malformed("a signature is 64 bytes");
+        return new ImportedWitness(vkey, sig);
+    }
+
     public static Body body(Tx tx) throws Malformed {
         Reader r = new Reader(tx.bytes());
         r.pos = tx.body().start();

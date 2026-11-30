@@ -45,6 +45,8 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
     private JBLabel cliStatus;
     private JBCheckBox buildOnSave;
     private JBCheckBox confirmDevnet;
+    private JBCheckBox allowTestnets;
+    private JBCheckBox confirmTestnet;
     private com.intellij.ui.components.JBTextField maxFeeAda;
     private JBLabel status;
     private JPanel panel;
@@ -88,6 +90,8 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
                 + "server always analyses with its own bundled compiler.");
         status = new JBLabel();
         confirmDevnet = new JBCheckBox("Confirm every devnet transaction (show the review before signing)");
+        allowTestnets = new JBCheckBox("Allow the JOUST run panel on public testnets (Blockfrost preprod and preview)");
+        confirmTestnet = new JBCheckBox("Confirm every public-testnet transaction (show the review before signing)");
         maxFeeAda = new com.intellij.ui.components.JBTextField(8);
 
         JPanel nodeRow = new JPanel(new java.awt.BorderLayout(4, 0));
@@ -120,6 +124,8 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
                 .addSeparator()
                 .addComponent(new JBLabel("JOUST Run: deploying and calling contracts"))
                 .addComponent(confirmDevnet)
+                .addComponent(allowTestnets)
+                .addComponent(confirmTestnet)
                 .addLabeledComponent("Largest fee to sign (ADA):", maxFeeAda)
                 .addComponentFillVertically(new JPanel(), 0)
                 .getPanel();
@@ -140,21 +146,22 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
     }
 
     private boolean runModified(JoustToolsState.Data d) {
-        return confirmDevnet.isSelected() != d.confirmDevnetTransactions || !Objects.equals(text(maxFeeAda), ada(d.maxFeeLovelace));
+        return confirmDevnet.isSelected() != d.confirmDevnetTransactions || allowTestnets.isSelected() != d.allowPublicTestnets
+                || confirmTestnet.isSelected() != d.confirmTestnetTransactions || !Objects.equals(text(maxFeeAda), ada(d.maxFeeLovelace));
     }
 
     static String ada(long lovelace) {
         return java.math.BigDecimal.valueOf(lovelace, 6).stripTrailingZeros().toPlainString();
     }
 
-    /** ADA with at most 6 decimals, more than 0 and at most 1000 (a devnet or test network fee). */
+    /** D14b: ADA with at most 6 decimals, more than 0 and at most the hard ceiling of 10. */
     static long lovelace(String ada) throws ConfigurationException {
         try {
             java.math.BigDecimal v = new java.math.BigDecimal(ada.strip());
-            if (v.scale() > 6 || v.signum() <= 0 || v.compareTo(java.math.BigDecimal.valueOf(1000)) > 0) throw new NumberFormatException();
+            if (v.scale() > 6 || v.signum() <= 0 || v.compareTo(java.math.BigDecimal.TEN) > 0) throw new NumberFormatException();
             return v.movePointRight(6).longValueExact();
         } catch (RuntimeException e) {
-            throw new ConfigurationException("The largest fee must be an amount of ADA above 0 and at most 1000.");
+            throw new ConfigurationException("The largest fee must be an amount of ADA above 0 and at most 10.");
         }
     }
 
@@ -193,6 +200,8 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
         String cli = text(cliField);
         ValidatedCli vc = cliChanged && !cli.isEmpty() ? validateCli(cli) : null;
         state.getState().confirmDevnetTransactions = confirmDevnet.isSelected();
+        state.getState().allowPublicTestnets = allowTestnets.isSelected();
+        state.getState().confirmTestnetTransactions = confirmTestnet.isSelected();
         state.getState().maxFeeLovelace = maxFee;
         if (toolsChanged) applyTools(state);
         if (cliChanged) {
@@ -234,7 +243,9 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
         buildOnSave.setSelected(d.buildOnSave);
         cliField.setText(nz(d.joustCliPath));
         confirmDevnet.setSelected(d.confirmDevnetTransactions);
-        maxFeeAda.setText(ada(d.maxFeeLovelace));
+        allowTestnets.setSelected(d.allowPublicTestnets);
+        confirmTestnet.setSelected(d.confirmTestnetTransactions);
+        maxFeeAda.setText(ada(Math.min(d.maxFeeLovelace, 10_000_000L)));   // FAB-46: a value stored before D14b's ceiling shows as 10
         if (JoustToolsState.getInstance().validatedJoustCli() != null) {
             cliStatus.setText(PlainText.html("Validated: joust " + nz(d.joustCliVersion) + " at " + nz(d.joustCliRealPath) + "."));
         } else {
