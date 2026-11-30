@@ -60,6 +60,35 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
         return "{\"type\":\"TxWitness ConwayEra\",\"cborHex\":\"a10081825820" + h.formatHex(pub) + "5840" + h.formatHex(sig) + "\"}";
     }
 
+    /**
+     * A faucet pays one UTxO, and an {@code init} needs a seed input and separate collateral (as DevKit's faucet pays two
+     * outputs for): with fewer than four UTxOs, the account pays itself four outputs of 100 ADA first (test setup only,
+     * signed by CCL outside the session), and the test waits until they are on chain.
+     */
+    private static void splitIfNeeded(NodeType t, String projectId, String phrase) throws Exception {
+        var network = t == NodeType.BLOCKFROST_PREPROD ? com.bloxbean.cardano.client.common.model.Networks.preprod()
+                : com.bloxbean.cardano.client.common.model.Networks.preview();
+        String url = "https://cardano-" + (t == NodeType.BLOCKFROST_PREPROD ? "preprod" : "preview") + ".blockfrost.io/api/v0/";
+        var backend = new com.bloxbean.cardano.client.backend.blockfrost.service.BFBackendService(url, projectId);
+        var a = new com.bloxbean.cardano.client.account.Account(network, phrase);
+        var utxos = backend.getUtxoService().getUtxos(a.baseAddress(), 100, 1);
+        int have = utxos.isSuccessful() && utxos.getValue() != null ? utxos.getValue().size() : 0;
+        if (have >= 4) return;
+        var tx = new com.bloxbean.cardano.client.quicktx.Tx().from(a.baseAddress());
+        for (int i = 0; i < 4; i++) tx.payToAddress(a.baseAddress(), com.bloxbean.cardano.client.api.model.Amount.ada(100));
+        var r = new com.bloxbean.cardano.client.quicktx.QuickTxBuilder(backend).compose(tx)
+                .mergeOutputs(false)   // four separate outputs, not one
+                .withSigner(com.bloxbean.cardano.client.function.helper.SignerProviders.signerFrom(a)).complete();
+        assertTrue("the split was submitted: " + r, r.isSuccessful());
+        System.out.println("JOUST-LIVE split " + r.getValue());
+        for (int i = 0; i < 60; i++) {
+            Thread.sleep(5_000);
+            var now = backend.getUtxoService().getUtxos(a.baseAddress(), 100, 1);
+            if (now.isSuccessful() && now.getValue() != null && now.getValue().size() >= 4) return;
+        }
+        fail("the split did not land within five minutes");
+    }
+
     /** The Counter's {@code count} field, wherever the view nests it (FAB-45: not a substring of the whole answer). */
     private static String count(JsonNode state) {
         JsonNode c = state.findValue("count");
@@ -92,6 +121,7 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
             return;
         }
         String phrase = Files.readString(phraseFile, StandardCharsets.UTF_8).trim();
+        splitIfNeeded(type, projectId, phrase);
 
         var st = JoustToolsState.getInstance().getState();
         boolean wasAllowed = st.allowPublicTestnets, wasConfirm = st.confirmTestnetTransactions;
