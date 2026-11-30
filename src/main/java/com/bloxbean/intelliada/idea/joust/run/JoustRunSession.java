@@ -573,14 +573,11 @@ public final class JoustRunSession {
         signingDisabled.addAll(c.unanchored());
         // L31 (M33A-DES-13): signing and export take only a build whose signing gate passed: a reviewed JOUST, every
         // contract anchored, the verifiers from the reviewed set. Views, listings and decoding work either way.
-        if (c.unanchored().isEmpty() && !gateWaivedForTests) {
+        if (c.unanchored().isEmpty()) {
             var gate = running.build().gate(running.initialize(), binding.identity().networkId());
             if (!gate.maySign()) signingDisabled.add(gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why());
         }
     }
-
-    /** Tests whose fixtures are built outside a reviewed set (a FakeHost, a hand-made snapshot) skip the version gate. */
-    static volatile boolean gateWaivedForTests;
 
     /** A catalog comparison: a conflict (stop the host), or contracts that cannot be anchored (no signing). */
     record Catalog(@Nullable String conflict, java.util.List<String> unanchored) {
