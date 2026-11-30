@@ -1346,6 +1346,48 @@ invariant.
     and import, and closed on Blockfrost preprod, with the testnet review on (four transactions reviewed). A
     faucet-funded account holds one UTxO, and `init` needs a seed input plus separate collateral, so the test splits the
     account first. A **Split funds** step in the panel is a follow-up (#50). **Preview remains.**
+- **E19. M3b: npm projects (L51).** JOUST's npm dev host is released (`@julclang/joust` and `@julclang/joust-runtime`
+  0.1.0-pre3, tag `v0.1.0-pre3`, which contains `01bad1f7` with no change to the Java state modules).
+  - **Launch (D11 npm).** A module with a `package.json` and no Gradle build script is an npm module. IntelliAda runs
+    `<validated node> <root>/node_modules/@julclang/joust/bin/joust-host.js --stdio` from the project root with D11's
+    allow-list environment. It first resolves both packages by their real paths (each inside the project root) and reads
+    once the 15 files the host fingerprints (`launch.js` `snapshot()`): `build/joust/contracts.json`, the runtime's two
+    engine files, and the host's JavaScript closure (8 files in `@julclang/joust`, 4 in `@julclang/joust-runtime`). From
+    them it computes the fingerprint in the protocol's form and sends it as `build.digest`, with `build.snapshot` set to the
+    project root. `initialize` must echo it.
+  - **Anchors (D13 npm).** Contracts come from the `contracts.json` bytes IntelliAda hashed: each entry's `description`,
+    and its script hash recomputed from `script`, never taken from a field. **The shared verifiers come from an npm
+    reviewed set**, not from the engine. ADR-0022 D13 says the engine bundle; IntelliAda reads the scripts recorded from
+    that bundle at review time, bound to it by the bundle's hashes. IntelliAda never runs the engine (I9).
+  - **Version policy (D12 npm).** `reviewed-sets.json` gains `npmSets`. A set holds:
+    - the label;
+    - the SHA-256 of each of the 14 package files, by package-relative path;
+    - the expected `built` tuple and `versions.engine`;
+    - the verifier script hashes;
+    - `checkedAgainst`, the Gradle set whose `julc-state-verifier` jar has the same scripts;
+    - the registry tarballs' integrity values.
+
+    An npm build signs only when all of these hold:
+    - its 14 files are one set's, byte for byte, with none more or fewer;
+    - both `package.json` versions equal the label;
+    - every contract's `built` and `initialize`'s `versions.build` and `versions.engine` equal the set's;
+    - every description declares a reviewed `x-joust.version`.
+
+    Otherwise the session is read-only, and the message names the first file that differs. The pre3 engine reports
+    `versions.engine.image` as `"dev"`; the set records that value, and the engine's bytes are pinned anyway.
+  - **Measured.** At 0.1.0-pre3, the engine's `OutputVerifier` and `MapVerifier` (`validatorScript`) are byte-identical
+    to the reviewed `0.1.0-pre3-01bad1f-SNAPSHOT` jar's (`dd15fe5d…`, `2d77a587…`). The npm Counter's hash is the Gradle
+    Counter's (`5de2e73f…`).
+  - **The signing gate was not wired (found in M3b).** M3.3a's `JoustSigningGate` was deferred to M3.3b (M33A-DES-13)
+    and never called from the session, so L31 was not enforced on Gradle builds either. M3b calls the gate for both
+    ecosystems once the catalog is verified, and any refusal makes the session read-only.
+  - **Views.** The npm host serves state only (ADR-0022 Q8). The panel shows an instance's state; named views are Gradle
+    only.
+  - **For M5 (mainnet).**
+    - npm signing needs the registry's provenance verified against the recorded integrity.
+    - The host runs from a private read-only copy, not the live project root. On npm the pin is a compatibility gate: the
+      host reports its own fingerprint, and Node reads the entry and `package.json` files itself.
+    - Signing safety rests on IntelliAda's anchors.
 
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
@@ -1364,6 +1406,7 @@ invariant.
 | L48 | M3.4 is split (E16): M3.4a (#46, DevKit faucet, gutter icons, recorded instances) now; M3.4b (Yano's time, epoch shift, snapshots and rollback, and M3.4's exit) once bloxbean/yano#269 closes. `.jsc` entry points are found lexically until JOUST's `joust/entryPoints` | author | 2026-11-29 | yano#269 open; the non-Yano parts are independent; E12's convenience rule |
 | L49 | M3.5 is split (E17): M3.5a (opt-in, testnet binding, I13 at signing, the review on by default for testnets, D14b's fee, export and import) now; the live preprod and preview exit with the maintainer's configurations and test ADA. One testnet review setting for all testnets. Import adds IntelliAda's witnesses for held keys | author | 2026-11-29 | credentials and test funds are the maintainer's; E12's convenience rule |
 | L50 | M3.5a's review fixes (E18): a signed import is sent again like a submission; an unsigned export of this session can be forgotten on devnets and testnets (I30 kept for mainnet); IntelliAda's own keys sign only exports of the current session | author | 2026-11-30 | the Fable review of #48 (FAB-41..43); E12's convenience rule; L42 |
+| L51 | M3b (E19): npm projects launch the project's own npm host with IntelliAda's fingerprint; the shared verifiers are anchored on an npm reviewed set that pins the 14 host and engine files and records the verifier hashes (checked equal to the reviewed Gradle jar's); IntelliAda never runs the engine. The version policy (L31) is now enforced for both ecosystems; it was never wired after M3.3a | author | 2026-12-01 | two advisors (both: pin the files, verifiers from the set, the whole `built` tuple; one: a private copy and provenance before mainnet); I9 |
 
 ## 10. Review round 1 (head `73969bc`) and where r2 answers it
 
@@ -1564,3 +1607,4 @@ Security and design approved round 8.
 - **r50** (2026-11-29): §12 E17 and L49: M3.5 split; M3.5a as built (testnets behind the opt-in, export and import).
 - **r51** (2026-11-30, responds to the Fable review of #48 at `22b0816`): §12 E18 and L50: FAB-41 → a signed import is sent again; FAB-42 → Forget export (I30 relaxed for devnets and testnets); FAB-43 → own keys only for this session's exports; FAB-35, -38, -45, -46 noted.
 - **r52** (2026-11-30): §12 E18: M3.5's exit on preprod done; preview remains; Split funds as a follow-up (#50).
+- **r53** (2026-12-01): §12 E19 and L51: M3b, npm projects (launch, fingerprint, anchors from `contracts.json`, an npm reviewed set for the verifiers); the signing gate wired for both ecosystems.
