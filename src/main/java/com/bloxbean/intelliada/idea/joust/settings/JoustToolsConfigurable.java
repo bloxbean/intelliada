@@ -245,7 +245,7 @@ public final class JoustToolsConfigurable implements SearchableConfigurable {
         confirmDevnet.setSelected(d.confirmDevnetTransactions);
         allowTestnets.setSelected(d.allowPublicTestnets);
         confirmTestnet.setSelected(d.confirmTestnetTransactions);
-        maxFeeAda.setText(ada(d.maxFeeLovelace));
+        maxFeeAda.setText(ada(Math.min(d.maxFeeLovelace, 10_000_000L)));   // FAB-46: a value stored before D14b's ceiling shows as 10
         if (JoustToolsState.getInstance().validatedJoustCli() != null) {
             cliStatus.setText(PlainText.html("Validated: joust " + nz(d.joustCliVersion) + " at " + nz(d.joustCliRealPath) + "."));
         } else {

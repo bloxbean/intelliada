@@ -301,6 +301,61 @@ public class JoustContractsDevKitPlatformTest extends BasePlatformTestCase {
         });
     }
 
+    /** M35A-FAB-41: an import whose POST fails is signed and journaled, and still reaches the chain (resend or import again). */
+    public void testAnImportWhoseSubmissionFailedIsSentAgain() throws Exception {
+        run("counter-java", 1, r -> {
+            var init = r.deploy(0, "init", args(), HostJson.object());
+            ObjectNode inc = call("action", "increment", args().put("by", "2")).put("instance", init.instance());
+            inc.put("contract", r.contract).put("address", r.address(0));
+            var exported = off(() -> r.s.exportUnsigned(HostJson.object().put("ttlSlots", JoustRunPanel.exportTtl(r.s)).set("call", inc),
+                    r.id(0), List.of()));
+            String good = externalWitness(exported.unsignedCbor(), r.id(0));
+            JoustRunSession.unreachableForTests.set(JoustRunSession.SUBMIT_ATTEMPTS);
+            try {
+                off(() -> r.s.importWitnesses(exported.txHash(), List.of(good), List.of()));
+                fail("the simulated failures were not reported");
+            } catch (Throwable expected) {
+                assertTrue(String.valueOf(expected.getMessage()), String.valueOf(expected.getMessage()).contains("outcome is unknown"));
+            } finally {
+                JoustRunSession.unreachableForTests.set(0);
+            }
+            assertTrue("the signed transaction is journaled", off(() -> r.s.importedAlready(exported.txHash())));
+            try {
+                off(() -> r.s.importWitnesses(exported.txHash(), List.of(), List.of()));   // no witnesses needed: it is signed
+            } catch (Throwable sentMeanwhile) {
+                // The timer may have sent it first; the node then refuses the second copy. Either way it must land.
+                assertTrue(String.valueOf(sentMeanwhile.getMessage()), String.valueOf(sentMeanwhile.getMessage()).contains("submitted elsewhere"));
+            }
+            assertTrue("the import lands", off(() -> r.s.awaitInclusion(exported.txHash(), Duration.ofMinutes(3))));
+        });
+    }
+
+    /** M35A-FAB-42: an unsigned export of this session is forgotten on request; its inputs are free and it can no longer be imported. */
+    public void testAnUnsignedExportIsForgotten() throws Exception {
+        run("counter-java", 1, r -> {
+            var init = r.deploy(0, "init", args(), HostJson.object());
+            ObjectNode inc = call("action", "increment", args().put("by", "2")).put("instance", init.instance());
+            inc.put("contract", r.contract).put("address", r.address(0));
+            var exported = off(() -> r.s.exportUnsigned(HostJson.object().put("ttlSlots", JoustRunPanel.exportTtl(r.s)).set("call", inc),
+                    r.id(0), List.of()));
+            assertTrue(off(() -> r.s.forgettableExports()).contains(exported.txHash()));
+            off(() -> {
+                r.s.forgetExport(exported.txHash());
+                return null;
+            });
+            assertFalse(off(() -> r.s.forgettableExports()).contains(exported.txHash()));
+            String good = externalWitness(exported.unsignedCbor(), r.id(0));
+            try {
+                off(() -> r.s.importWitnesses(exported.txHash(), List.of(good), List.of()));
+                fail("a forgotten export was imported");
+            } catch (Throwable expected) {
+                assertTrue(String.valueOf(expected.getMessage()), String.valueOf(expected.getMessage()).contains("no exported transaction"));
+            }
+            // The same call again, signed here, lands: nothing holds its inputs.
+            r.call(0, List.of(), call("action", "increment", args().put("by", "2")).put("instance", init.instance()));
+        });
+    }
+
     /** D14a (M3.5): a quorum call exported, one key's witness made elsewhere, the other added by IntelliAda on import. */
     public void testAnExportedQuorumCallTakesOneWitnessFromOutsideAndOneFromIntelliAda() throws Exception {
         run("council", 2, r -> {

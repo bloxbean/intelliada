@@ -602,6 +602,7 @@ public final class Settlement {
         journal.handout(reservation, h);
         builtHere.remove(reservation);
         if (h == Handout.submitted) submittedHere.add(reservation);
+        if (h == Handout.exported) exportedHere.add(reservation);
     }
 
     /**
@@ -630,6 +631,37 @@ public final class Settlement {
     }
 
     /**
+     * M35A-FAB-42 (E12, test funds have no value): the developer forgets an export of this session that was never signed
+     * here, so its inputs are not held until it expires. The caller checks that the journaled body holds no vkey witness;
+     * only a body exported from this session, still prepared in the host and in the journal after a pass (not on chain),
+     * settles {@code discarded}. If someone still submits the file, a later call may conflict: the chain decides.
+     */
+    @org.jetbrains.annotations.ApiStatus.Internal
+    public synchronized void forgetExport(String reservation) throws Exception {
+        if (fenced != null) throw new ChainJournal.Fenced("the dev host was stopped: " + fenced);
+        if (!exportedHere.contains(reservation)) throw new ChainJournal.Fenced("only a body exported from this session is forgotten");
+        if (!deferJournal && !poll()) throw new ChainJournal.Fenced("the chain kept moving; the body is kept until it settles");
+        Entry e = entry(reservation);
+        HostTable.Res lo = table.lower(reservation), up = table.upper(reservation);
+        if (e == null || e.state() != State.prepared || e.handout() != Handout.exported
+                || lo == null || up == null || lo.st() != HostTable.St.prepared || up.st() != HostTable.St.prepared) {
+            throw new ChainJournal.Fenced("the body is no longer only prepared; it is kept until it settles");
+        }
+        long tip = highest != null ? highest.slot() : chain.tip().slot();
+        if (!settle(reservation, lo.txHash(), "discarded", null, tip) || table.lower(reservation).st() != HostTable.St.discarded) {
+            fence("it did not discard the body as expected");
+            throw new ChainJournal.Fenced("the dev host did not discard the body as expected; it was stopped");
+        }
+        exportedHere.remove(reservation);
+        if (!deferJournal) journal.remove(Set.of(reservation));
+    }
+
+    /** Whether {@code reservation} was exported from this session (M35A-FAB-43: only those get IntelliAda's own witnesses). */
+    public synchronized boolean exportedHere(String reservation) {
+        return exportedHere.contains(reservation);
+    }
+
+    /**
      * #42 (FAB-17): journaled bodies handed out as submitted that the host still holds prepared, the chain does not show,
      * and that are still valid at the highest tip seen: a submission that may never have reached the node, to send again.
      * Sending the same signed transaction again is harmless (the ledger takes it once).
@@ -639,7 +671,9 @@ public final class Settlement {
         List<Entry> out = new ArrayList<>();
         for (Entry e : journal.entries()) {
             HostTable.Res r = table.lower(e.reservation());
-            if (e.handout() == Handout.submitted && e.state() == State.prepared && e.inclusion() == null
+            // An exported body is listed too (M35A-FAB-41): once its witnesses were imported it is signed and sent like a
+            // submission; the sender skips one that is still unsigned.
+            if ((e.handout() == Handout.submitted || e.handout() == Handout.exported) && e.state() == State.prepared && e.inclusion() == null
                     && r != null && r.st() == HostTable.St.prepared && e.validTo() > highest.slot()) out.add(e);
         }
         return out;
@@ -657,6 +691,8 @@ public final class Settlement {
     private final Set<String> builtHere = new HashSet<>();
     /** Bodies this session recorded as submitted, before their submission was sent (M3.3b2). */
     private final Set<String> submittedHere = new HashSet<>();
+    /** Bodies this session exported (M3.5): the only ones forgotten on request, or signed with IntelliAda's keys on import. */
+    private final Set<String> exportedHere = new HashSet<>();
 
     private static String describe(HostTable.Outcome o) {
         return o.state() != null ? o.state().name() : o.error();

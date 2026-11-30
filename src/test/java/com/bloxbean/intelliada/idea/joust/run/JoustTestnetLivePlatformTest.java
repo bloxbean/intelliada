@@ -60,6 +60,13 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
         return "{\"type\":\"TxWitness ConwayEra\",\"cborHex\":\"a10081825820" + h.formatHex(pub) + "5840" + h.formatHex(sig) + "\"}";
     }
 
+    /** The Counter's {@code count} field, wherever the view nests it (FAB-45: not a substring of the whole answer). */
+    private static String count(JsonNode state) {
+        JsonNode c = state.findValue("count");
+        assertNotNull("the view has a count: " + state, c);
+        return c.asText();
+    }
+
     public void testTheCounterOnAPublicTestnetWithTheReviewAndOnceThroughExportAndImport() throws Exception {
         String net = System.getenv("JOUST_TESTNET"), projectId = System.getenv("JOUST_TESTNET_PROJECT_ID"),
                 accountFile = System.getenv("JOUST_TESTNET_ACCOUNT_FILE"), fixtures = System.getenv("JOUST_FIXTURES");
@@ -76,8 +83,10 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
         Path phraseFile = Path.of(accountFile);
         if (!Files.isRegularFile(phraseFile)) {
             var c = JoustAccounts.getInstance().createFreshForBackup("live-" + net, NetworkIdentity.NetworkClass.TESTNET);
+            if (phraseFile.getFileSystem().supportedFileAttributeViews().contains("posix")) {   // created private (FAB-45)
+                Files.createFile(phraseFile, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            }
             Files.writeString(phraseFile, c.phrase(), StandardCharsets.UTF_8);
-            Files.setPosixFilePermissions(phraseFile, PosixFilePermissions.fromString("rw-------"));
             JoustAccounts.getInstance().remove(c.entry().id);
             System.out.println("JOUST-FUND " + net + " " + c.entry().address);
             return;
@@ -142,7 +151,7 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
                 assertEquals("the increment was reviewed", afterDeploy + 1, reviewed.size());
                 assertFalse("the review read the transaction", reviewed.get(afterDeploy).reduced());
                 JsonNode state = off(() -> s.view(contract, made.instance(), null, null));
-                assertTrue("the state shows 3: " + state, state.toString().contains("3"));
+                assertEquals("the count after +3: " + state, "3", count(state));
 
                 // Once through export and import: signed outside the session from the phrase, then imported.
                 ObjectNode inc2 = call("action", "increment", HostJson.object().put("by", "4")).put("instance", made.instance());
@@ -155,7 +164,7 @@ public class JoustTestnetLivePlatformTest extends BasePlatformTestCase {
                 assertTrue("the imported call lands", off(() -> s.awaitInclusion(imported.txHash(), Duration.ofMinutes(10))));
                 System.out.println("JOUST-LIVE exported and imported " + imported.txHash());
                 state = off(() -> s.view(contract, made.instance(), null, null));
-                assertTrue("the state shows 7: " + state, state.toString().contains("7"));
+                assertEquals("the count after +4: " + state, "7", count(state));
 
                 ObjectNode close = call("destroy", "close", HostJson.object()).put("instance", made.instance());
                 close.put("contract", contract).put("address", address);

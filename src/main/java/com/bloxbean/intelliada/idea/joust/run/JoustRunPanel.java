@@ -127,6 +127,9 @@ public final class JoustRunPanel implements Disposable {
         JButton importW = new JButton("Import witnesses…");
         importW.addActionListener(e -> importWitnesses());
         actions.add(importW);
+        JButton forget = new JButton("Forget export…");
+        forget.addActionListener(e -> forgetExport(null));
+        actions.add(forget);
         JButton fund = new JButton("Fund account…");
         fund.addActionListener(e -> fundAccount());
         actions.add(fund);
@@ -278,6 +281,7 @@ public final class JoustRunPanel implements Disposable {
                 + String.join(", ", e.requiredKeys()) + ". Import the witness sets to submit it here.";
         if (w == null) {
             details.setText(PlainText.literal(what + "\nNot saved; the CBOR:\n" + e.unsignedCbor(), 200_000));
+            forgetExport(e.txHash());   // FAB-42: a cancelled save offers to release the inputs at once
             return;
         }
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
@@ -293,6 +297,56 @@ public final class JoustRunPanel implements Disposable {
         });
     }
 
+    /**
+     * M35A-FAB-42 (E12): forgets an unsigned export of this session so its inputs are free now, not at expiry;
+     * {@code txHash} null asks which. Confirmed first: whoever holds the file can still submit it.
+     */
+    private void forgetExport(@org.jetbrains.annotations.Nullable String txHash) {
+        JoustRunSession s = session;
+        if (s == null) {
+            details.setText("Start the host first.");
+            return;
+        }
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            List<String> open;
+            try {
+                open = s.forgettableExports();
+            } catch (Exception ex) {
+                return;
+            }
+            ui(() -> {
+                if (session != s) return;
+                if (txHash != null && !open.contains(txHash)) return;
+                if (open.isEmpty()) {
+                    details.setText("No unsigned export of this session to forget.");
+                    return;
+                }
+                String tx = txHash != null ? txHash : open.size() == 1 ? open.get(0) : com.intellij.openapi.ui.Messages.showEditableChooseDialog(
+                        "Which export?", "JOUST: Forget Export", null, open.toArray(new String[0]), open.get(0), null);
+                if (tx == null) return;
+                int answer = com.intellij.openapi.ui.Messages.showYesNoDialog(project,
+                        "Release the inputs of export " + tx.substring(0, 16) + "… now instead of when it expires?\n"
+                                + "If someone still holds and submits this file, a later call may conflict.",
+                        "JOUST: Forget Export", "Forget It", "Keep It", null);
+                if (answer != com.intellij.openapi.ui.Messages.YES) return;
+                ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                    String m;
+                    try {
+                        s.forgetExport(tx);
+                        m = "Forgot export " + tx + "; its inputs are free.";
+                    } catch (Exception ex) {
+                        m = "Failed: " + ex.getMessage();
+                    }
+                    String shown = PlainText.literal(m, 2000);
+                    ui(() -> {
+                        details.setText(shown);
+                        refreshHistory();
+                    });
+                });
+            });
+        });
+    }
+
     /** D14a's <b>Import witness set</b> (M3.5): an exported transaction of this session, and its witness files. */
     private void importWitnesses() {
         JoustRunSession s = session;
@@ -302,10 +356,14 @@ public final class JoustRunPanel implements Disposable {
         }
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             List<String> waiting = new ArrayList<>();
+            java.util.Set<String> signedAlready = new java.util.HashSet<>();
             try {
                 for (var e : s.history()) {
                     if (e.handout() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.Handout.exported
-                            && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) waiting.add(e.txHash());
+                            && e.state() == com.bloxbean.intelliada.idea.joust.journal.JournalStore.State.prepared) {
+                        waiting.add(e.txHash());
+                        if (s.importedAlready(e.txHash())) signedAlready.add(e.txHash());   // FAB-41: only send it again
+                    }
                 }
             } catch (Exception ex) {
                 return;
@@ -319,11 +377,12 @@ public final class JoustRunPanel implements Disposable {
                 String tx = waiting.size() == 1 ? waiting.get(0) : com.intellij.openapi.ui.Messages.showEditableChooseDialog(
                         "Which exported transaction?", "JOUST: Import Witnesses", null, waiting.toArray(new String[0]), waiting.get(0), null);
                 if (tx == null) return;
-                var files = com.intellij.openapi.fileChooser.FileChooser.chooseFiles(
+                boolean retry = signedAlready.contains(tx);
+                var files = retry ? new com.intellij.openapi.vfs.VirtualFile[0] : com.intellij.openapi.fileChooser.FileChooser.chooseFiles(
                         new com.intellij.openapi.fileChooser.FileChooserDescriptor(true, false, false, false, false, true)
                                 .withTitle("Witness Sets (CBOR Hex or TextEnvelope)"), project, null);
-                if (files.length == 0) return;
-                details.setText("Importing…");
+                if (files.length == 0 && !retry) return;
+                details.setText(retry ? "Sending the signed transaction again…" : "Importing…");
                 ApplicationManager.getApplication().executeOnPooledThread(() -> {
                     String m;
                     try {
