@@ -125,4 +125,85 @@ public class JoustNpmDevKitPlatformTest extends BasePlatformTestCase {
             com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.getInstance().remove(account.id);
         }
     }
+
+    /**
+     * M3B-FAB-48 (the maintainer's choice): an npm JOUST no reviewed set matches (here one host file patched in a copy of
+     * the fixture) signs on a devnet only through the review: the session warns, refuses without a reviewer, and with
+     * one every transaction is reviewed and lands.
+     */
+    public void testAnUnreviewedNpmJoustSignsOnADevnetOnlyThroughTheReview() throws Exception {
+        String fixture = JoustTestTools.env("JOUST_NPM_FIXTURE", getName());
+        String store = JoustTestTools.env("JOUST_DEVKIT_STORE", getName());
+        String nodeExe = JoustTestTools.env("JOUST_NODE", getName());
+        if (fixture == null || store == null || nodeExe == null) return;
+        String bundle = System.getProperty("joust.verifier.dir", ""), java = System.getProperty("joust.lint.java", "");
+        if (bundle.isEmpty() || java.isEmpty() || !Files.isDirectory(Path.of(bundle, "lib"))) {
+            if (JoustTestTools.required()) throw new AssertionError("this test needs the bundled checker and a JDK 25");
+            return;
+        }
+        Path module = Files.createTempDirectory("joust-npm-unreviewed").resolve("app");
+        Process cp = new ProcessBuilder("cp", "-R", Path.of(fixture).toString(), module.toString()).inheritIO().start();
+        assertEquals(0, cp.waitFor());
+        Path frames = module.resolve("node_modules/@julclang/joust/src/host/frames.js");
+        Files.writeString(frames, Files.readString(frames) + "\n// patched by IntelliAda's test: not a reviewed file\n");
+
+        JoustToolsState state = JoustToolsState.getInstance();
+        saved = state.getState();
+        JoustToolsState.Data d = new JoustToolsState.Data();
+        d.nodePath = nodeExe;
+        state.loadState(d);
+        state.setValidatedNode(JoustToolValidator.identityOf(Path.of(nodeExe).toRealPath()), "test");
+        JoustRunSession.checkerForTests = com.bloxbean.intelliada.idea.joust.verifier.JoustChecker.forTests(Path.of(bundle), Path.of(java));
+        TrustedProjects.setProjectTrusted(getProject(), true);
+        JoustHostService.confirmForTests = (project, dir, spec, version) -> spec == null;
+        RemoteNode node = new RemoteNode();
+        node.setId("devkit-npm-unreviewed");
+        node.setName("DevKit");
+        node.setNodeType(NodeType.LocalYaciDevKit);
+        node.setApiEndpoint(store);
+        node.setProtocolMagic("42");
+        var nodes = com.bloxbean.intelliada.idea.configuration.service.RemoteNodeState.getInstance();
+        JoustHostService service = JoustHostService.getInstance(getProject());
+        JoustRunGuard guard = JoustRunGuard.capture(getProject());
+        var account = JoustSignDevKitPlatformTest.fresh("npm-unreviewed");
+        try {
+            nodes.addRemoteNode(node);
+            JoustRunSession.Launcher launcher = (init, key, reads) -> service.launch(guard, module, init, key, reads, e -> { });
+            JournalStore journalStore = new JournalStore(Files.createTempDirectory("joust-npm-unreviewed-journal"));
+            JoustRunSession s = off(() -> JoustRunSession.start(service, module, JoustRunSession.bind(node), journalStore, launcher, r -> { }));
+            assertNull("a devnet still signs: " + s.signingDisabled(), s.signingDisabled());
+            assertNotNull("but warns", s.unreviewedJoust());
+            assertTrue(s.unreviewedJoust(), s.unreviewedJoust().contains("frames.js"));
+            String contract = "app.Counter";
+            ObjectNode init = HostJson.object().put("method", "init");
+            init.set("args", HostJson.object());
+            try {
+                off(() -> s.deploy(contract, account.id, init.deepCopy(), 300, Duration.ofMinutes(3)));
+                fail("an unreviewed JOUST signed without the review");
+            } catch (Throwable expected) {
+                assertTrue(String.valueOf(expected.getMessage()), String.valueOf(expected.getMessage()).contains("review"));
+            }
+            java.util.concurrent.atomic.AtomicInteger reviewed = new java.util.concurrent.atomic.AtomicInteger();
+            s.reviewer(new JoustRunSession.Reviewer() {
+                @Override
+                public boolean approve(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) {
+                    return true;   // the settings' "no review on devnets": an unreviewed JOUST must not take this path
+                }
+
+                @Override
+                public boolean approveUnreviewed(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) {
+                    reviewed.incrementAndGet();
+                    return true;
+                }
+            });
+            List<JoustRunSession.Submitted> deployed = off(() -> s.deploy(contract, account.id, init, 300, Duration.ofMinutes(3)));
+            JoustRunSession.Submitted made = deployed.get(deployed.size() - 1);
+            assertTrue("init lands", off(() -> s.awaitInclusion(made.txHash(), Duration.ofMinutes(3))));
+            assertEquals("every transaction was reviewed", deployed.size(), reviewed.get());
+        } finally {
+            nodes.removeRemoteNode(node);
+            service.stop(module);
+            com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.getInstance().remove(account.id);
+        }
+    }
 }

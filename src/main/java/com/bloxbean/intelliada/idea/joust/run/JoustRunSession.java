@@ -526,6 +526,10 @@ public final class JoustRunSession {
      */
     private JsonNode checked(String contract, JsonNode dep) throws Exception {
         com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Anchors a;
+        if (running.build() instanceof com.bloxbean.intelliada.idea.joust.verifier.NpmBuildAnchors npm
+                && binding.identity().networkId() == 0) {
+            npm.provisionalVerifiers(dep);   // M3B-FAB-48: only for an npm JOUST no reviewed set matches
+        }
         try {
             a = anchors(contract);
         } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused | NetworkIdentity.Refused unanchored) {
@@ -574,13 +578,28 @@ public final class JoustRunSession {
         // L31 (M33A-DES-13): signing and export take only a build whose signing gate passed: a reviewed JOUST, every
         // contract anchored, the verifiers from the reviewed set. Views, listings and decoding work either way.
         if (c.unanchored().isEmpty()) {
+            String why;
             try {
                 var gate = running.build().gate(running.initialize(), binding.identity().networkId());
-                if (!gate.maySign()) signingDisabled.add(gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why());
+                why = gate.maySign() ? null : gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why();
             } catch (RuntimeException e) {
-                signingDisabled.add("the signing gate could not be evaluated: " + e.getClass().getSimpleName());   // M3B-FAB-50
+                why = "the signing gate could not be evaluated: " + e.getClass().getSimpleName();   // M3B-FAB-50
+            }
+            // M3B-FAB-48 (the maintainer's choice): on devnets and testnets an unreviewed JOUST is a warning, and every
+            // transaction of the session goes through the review; IntelliAda's own anchors and the checker still apply.
+            // Mainnet (M5) stays read-only.
+            if (why != null) {
+                if (binding.identity().networkClass() == NetworkIdentity.NetworkClass.MAINNET) signingDisabled.add(why);
+                else unreviewed = why;
             }
         }
+    }
+
+    private volatile @Nullable String unreviewed;
+
+    /** Why this session's JOUST is not a reviewed one (devnets and testnets sign anyway, with the review), or null. */
+    public @Nullable String unreviewedJoust() {
+        return unreviewed;
     }
 
     /** A catalog comparison: a conflict (stop the host), or contracts that cannot be anchored (no signing). */
@@ -723,6 +742,11 @@ public final class JoustRunSession {
     @FunctionalInterface
     public interface Reviewer {
         boolean approve(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception;
+
+        /** The review when the session's JOUST is unreviewed (M3B-FAB-48): never skipped by the settings. */
+        default boolean approveUnreviewed(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+            return approve(summary);
+        }
     }
 
     private volatile @Nullable Reviewer reviewer;
@@ -787,6 +811,10 @@ public final class JoustRunSession {
                 }
             }
             if (journal == null) throw new NetworkIdentity.Refused(journalBlocks());
+            if (unreviewed != null && reviewer == null) {
+                throw new NetworkIdentity.Refused("this JOUST is not one IntelliAda was reviewed against (" + unreviewed
+                        + "); its transactions are signed only through the review");
+            }
             String contract = method.equals("publish") ? params.path("contract").textValue() : params.path("call").path("contract").textValue();
             JsonNode result = build(method, params);
             ObjectNode request = lastRequest;
@@ -830,6 +858,10 @@ public final class JoustRunSession {
                             + String.join(", ", missing) + "); choose that account as a co-signer");
                 }
                 Reviewer review = reviewer;
+                if (review != null && unreviewed != null) {
+                    Reviewer always = review;
+                    review = s -> always.approveUnreviewed(s);
+                }
                 if (review != null) {
                     java.util.Set<String> scripts = new java.util.HashSet<>(java.util.List.of(anchors.contract().hash(), anchors.outputVerifier().hash()));
                     if (anchors.mapVerifier() != null) scripts.add(anchors.mapVerifier().hash());

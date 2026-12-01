@@ -147,11 +147,26 @@ public class NpmBuildAnchorsTest extends BasePlatformTestCase {
         assertFalse(g.maySign());
         assertTrue(g.why(), g.why().contains("engine/joust-runtime.js.wasm"));
         try {
-            new NpmBuildAnchors(changed, List.of(reviewed)).derive("app.Counter", 0);
-            fail("verifiers anchored on an unreviewed engine");
+            new NpmBuildAnchors(changed, List.of(reviewed)).derive("app.Counter", 1);
+            fail("verifiers anchored on an unreviewed engine for mainnet");
         } catch (JoustAnchors.Refused expected) {
             // read-only
         }
+        // M3B-FAB-48: on a test network the host's verifiers are taken (the session marks it unreviewed and reviews it).
+        NpmBuildAnchors unreviewed = new NpmBuildAnchors(changed, List.of(reviewed));
+        assertEquals("before the host names them, the newest set's", OV, unreviewed.derive("app.Counter", 0).outputVerifier().hash());
+        ObjectNode dep = HostJson.object();
+        String other = "ab".repeat(28);
+        dep.putObject("scriptHashes").put("outputVerifier", other);
+        unreviewed.provisionalVerifiers(dep);
+        assertEquals(other, unreviewed.derive("app.Counter", 0).outputVerifier().hash());
+        dep.putObject("scriptHashes").put("outputVerifier", OV);
+        unreviewed.provisionalVerifiers(dep);
+        assertEquals("only the first answer is taken", other, unreviewed.derive("app.Counter", 0).outputVerifier().hash());
+        NpmBuildAnchors matched = new NpmBuildAnchors(b, List.of(reviewed));
+        dep.putObject("scriptHashes").put("outputVerifier", other);
+        matched.provisionalVerifiers(dep);
+        assertEquals("a reviewed build never takes the host's", OV, matched.derive("app.Counter", 0).outputVerifier().hash());
     }
 
     public void testAContractBuiltByAnotherJoustIsReadOnly() throws Exception {

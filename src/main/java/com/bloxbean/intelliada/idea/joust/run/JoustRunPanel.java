@@ -693,10 +693,19 @@ public final class JoustRunPanel implements Disposable {
         // D13: the review modal before signing, when the user asked for it (devnets: off by default).
         // D13: devnets off by default; public testnets on by default.
         boolean testnet = s.binding().identity().networkClass() == com.bloxbean.intelliada.idea.joust.host.chain.NetworkIdentity.NetworkClass.TESTNET;
-        s.reviewer(summary -> {
-            var st = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState();
-            if (!(testnet ? st.confirmTestnetTransactions : st.confirmDevnetTransactions)) return true;
-            return onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet());
+        s.reviewer(new JoustRunSession.Reviewer() {
+            @Override
+            public boolean approve(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+                var st = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState();
+                if (!(testnet ? st.confirmTestnetTransactions : st.confirmDevnetTransactions)) return true;
+                return approveUnreviewed(summary);
+            }
+
+            @Override
+            public boolean approveUnreviewed(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+                // M3B-FAB-48: an unreviewed JOUST is always reviewed, whatever the settings say.
+                return onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet());
+            }
         });
         historyTimer.start();
         refreshHistory();
@@ -711,7 +720,9 @@ public final class JoustRunPanel implements Disposable {
         String version = s.running().joustVersion();
         status.setText(PlainText.label("Running: JOUST " + (version == null ? "?" : version) + " on magic "
                 + s.binding().identity().magic(), 120));
-        details.setText("Host started. Select a contract.");
+        details.setText(s.unreviewedJoust() == null ? "Host started. Select a contract."
+                : PlainText.literal("Host started. Warning: " + s.unreviewedJoust() + ". Every transaction is shown for review"
+                        + " before it is signed.", 600));
         showRecorded();
         updateButtons();
     }

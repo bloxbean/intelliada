@@ -31,7 +31,9 @@ import java.util.regex.Pattern;
  *   <li>The gate: the 14 package files the host fingerprints equal one set's byte for byte (no file more or less); both
  *   packages' versions equal the label; every contract's {@code built} tuple and {@code initialize}'s
  *   {@code versions.build} and {@code versions.engine} equal the set's; every description declares a reviewed
- *   {@code x-joust.version}. Anything else is read-only, on every network class.</li>
+ *   {@code x-joust.version}. Anything else does not pass the gate: read-only on mainnet; on devnets and testnets a
+ *   warning, with every transaction reviewed (L52), and the shared verifiers then taken from the host's first
+ *   {@code deployment} answer.</li>
  * </ul>
  */
 public final class NpmBuildAnchors implements BuildAnchors {
@@ -53,6 +55,8 @@ public final class NpmBuildAnchors implements BuildAnchors {
     private final List<NpmSet> sets;
     private volatile Map<String, Entry> entries;
     private volatile String unreadable;
+    /** Unreviewed JOUST on a test network (M3B-FAB-48): the verifier hashes the host's deployment named first. */
+    private volatile Map<String, String> provisional;
 
     public NpmBuildAnchors(NpmBuild build, List<NpmSet> sets) {
         this.build = build;
@@ -106,6 +110,21 @@ public final class NpmBuildAnchors implements BuildAnchors {
             m.put(e.getKey(), e.getValue().textValue());
         });
         return Map.copyOf(m);
+    }
+
+    /**
+     * M3B-FAB-48: an npm JOUST no set matches, on a devnet or testnet. The shared verifiers are then taken from the host's
+     * first {@code deployment} answer (its {@code scriptHashes}), which the session marks unreviewed and reviews; a later
+     * answer naming other verifiers fails the deployment check. Never used for network id 1.
+     */
+    public void provisionalVerifiers(JsonNode deployment) {
+        if (provisional != null || matchingSet() != null) return;
+        Map<String, String> m = new LinkedHashMap<>();
+        for (String k : List.of("outputVerifier", "mapVerifier")) {
+            JsonNode h = deployment.path("scriptHashes").path(k);
+            if (h.isTextual() && HASH28.matcher(h.textValue()).matches()) m.put(k.equals("outputVerifier") ? "OutputVerifier" : "MapVerifier", h.textValue());
+        }
+        if (!m.isEmpty()) provisional = Map.copyOf(m);
     }
 
     /** The set whose 14 package files the build's are, byte for byte, or null. */
@@ -209,16 +228,28 @@ public final class NpmBuildAnchors implements BuildAnchors {
         Network network = networkId == 1 ? Networks.mainnet() : Networks.testnet();
         JoustAnchors.ContractScript cs = contractScript(contract);
         NpmSet set = matchingSet();
-        if (set == null) throw new JoustAnchors.Refused("the shared verifiers cannot be anchored: " + firstDifference());
+        Map<String, String> verifiers;
+        if (set != null) {
+            verifiers = set.verifiers();
+        } else if (networkId == 0 && !sets.isEmpty()) {
+            // M3B-FAB-48: unreviewed, on a test network only: the host's own verifiers once it named them, else the newest
+            // reviewed set's (a verifier the host later names otherwise fails the deployment check).
+            Map<String, String> v = new LinkedHashMap<>(sets.get(sets.size() - 1).verifiers());
+            Map<String, String> p = provisional;
+            if (p != null) v.putAll(p);
+            verifiers = Map.copyOf(v);
+        } else {
+            throw new JoustAnchors.Refused("the shared verifiers cannot be anchored: " + firstDifference());
+        }
         byte[] h = HexFormat.of().parseHex(cs.hash());
         String address = cs.description().path("x-joust").path("stakeSelf").asBoolean(false)
                 ? AddressProvider.getBaseAddress(Credential.fromScript(h), Credential.fromScript(h), network).toBech32()
                 : AddressProvider.getEntAddress(Credential.fromScript(h), network).toBech32();
         String reward = AddressProvider.getRewardAddress(Credential.fromScript(h), network).toBech32();
         JoustAnchors.Script map = cs.description().path("definitions").has("org.julclang.state.api.MerkleMap")
-                ? verifier(set.verifiers().get("MapVerifier"), network) : null;
+                ? verifier(verifiers.get("MapVerifier"), network) : null;
         return new JoustAnchors.Anchors(cs.description(), networkId, new JoustAnchors.Script("PlutusScriptV3", cs.hash(), address, reward),
-                verifier(set.verifiers().get("OutputVerifier"), network), map, -1, -1, -1);
+                verifier(verifiers.get("OutputVerifier"), network), map, -1, -1, -1);
     }
 
     private static JoustAnchors.Script verifier(String hash, Network network) {
@@ -244,7 +275,8 @@ public final class NpmBuildAnchors implements BuildAnchors {
                 return new JoustSigningGate.Gate(false, "read-only: " + c + " cannot be anchored: " + r.getMessage(), Map.copyOf(anchors));
             }
         }
-        NpmSet set = matchingSet();   // derive found it
+        NpmSet set = matchingSet();
+        if (set == null) return new JoustSigningGate.Gate(false, "read-only: " + firstDifference(), Map.copyOf(anchors));
         String why = versionsDiffer(set, es, initialize);
         if (why != null) return new JoustSigningGate.Gate(false, "read-only: " + why, Map.copyOf(anchors));
         return new JoustSigningGate.Gate(true, "JOUST " + set.label() + " (reviewed, npm)", Map.copyOf(anchors));
