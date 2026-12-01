@@ -55,7 +55,7 @@ public final class NpmBuildAnchors implements BuildAnchors {
     private final List<NpmSet> sets;
     private volatile Map<String, Entry> entries;
     private volatile String unreadable;
-    /** Unreviewed JOUST on a test network (M3B-FAB-48): the verifier hashes the host's deployment named first. */
+    /** Unreviewed JOUST on a test network (M3B-FAB-48): each verifier's hash as the host's deployment first named it. */
     private volatile Map<String, String> provisional;
 
     public NpmBuildAnchors(NpmBuild build, List<NpmSet> sets) {
@@ -114,15 +114,16 @@ public final class NpmBuildAnchors implements BuildAnchors {
 
     /**
      * M3B-FAB-48: an npm JOUST no set matches, on a devnet or testnet. The shared verifiers are then taken from the host's
-     * first {@code deployment} answer (its {@code scriptHashes}), which the session marks unreviewed and reviews; a later
-     * answer naming other verifiers fails the deployment check. Never used for network id 1.
+     * {@code deployment} answers (their {@code scriptHashes}), which the session marks unreviewed and reviews. Each
+     * verifier is taken the first time an answer names it (M3B-FAB-51: a non-map contract's answer names no map
+     * verifier); a later answer naming another hash for it fails the deployment check. Never used for network id 1.
      */
-    public void provisionalVerifiers(JsonNode deployment) {
-        if (provisional != null || matchingSet() != null) return;
-        Map<String, String> m = new LinkedHashMap<>();
+    public synchronized void provisionalVerifiers(JsonNode deployment) {
+        if (matchingSet() != null) return;
+        Map<String, String> m = new LinkedHashMap<>(provisional == null ? Map.of() : provisional);
         for (String k : List.of("outputVerifier", "mapVerifier")) {
             JsonNode h = deployment.path("scriptHashes").path(k);
-            if (h.isTextual() && HASH28.matcher(h.textValue()).matches()) m.put(k.equals("outputVerifier") ? "OutputVerifier" : "MapVerifier", h.textValue());
+            if (h.isTextual() && HASH28.matcher(h.textValue()).matches()) m.putIfAbsent(k.equals("outputVerifier") ? "OutputVerifier" : "MapVerifier", h.textValue());
         }
         if (!m.isEmpty()) provisional = Map.copyOf(m);
     }

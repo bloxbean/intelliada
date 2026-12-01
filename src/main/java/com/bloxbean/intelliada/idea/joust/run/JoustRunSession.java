@@ -585,7 +585,8 @@ public final class JoustRunSession {
             } catch (RuntimeException e) {
                 why = "the signing gate could not be evaluated: " + e.getClass().getSimpleName();   // M3B-FAB-50
             }
-            // M3B-FAB-48 (the maintainer's choice): on devnets and testnets an unreviewed JOUST is a warning, and every
+            // M3B-FAB-48 (the maintainer's choice): on devnets and testnets any gate refusal (an unreviewed JOUST, a
+            // shadowing class-path entry, a gate that could not be evaluated; M3B-FAB-52) is a warning, and every
             // transaction of the session goes through the review; IntelliAda's own anchors and the checker still apply.
             // Mainnet (M5) stays read-only.
             if (why != null) {
@@ -860,7 +861,8 @@ public final class JoustRunSession {
                 Reviewer review = reviewer;
                 if (review != null && unreviewed != null) {
                     Reviewer always = review;
-                    review = s -> always.approveUnreviewed(s);
+                    String why = unreviewed;
+                    review = s -> always.approveUnreviewed(s.noted("This JOUST is not one IntelliAda was reviewed against (" + why + ")."));
                 }
                 if (review != null) {
                     java.util.Set<String> scripts = new java.util.HashSet<>(java.util.List.of(anchors.contract().hash(), anchors.outputVerifier().hash()));

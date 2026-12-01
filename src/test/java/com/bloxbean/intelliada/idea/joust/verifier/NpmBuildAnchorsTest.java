@@ -163,6 +163,28 @@ public class NpmBuildAnchorsTest extends BasePlatformTestCase {
         dep.putObject("scriptHashes").put("outputVerifier", OV);
         unreviewed.provisionalVerifiers(dep);
         assertEquals("only the first answer is taken", other, unreviewed.derive("app.Counter", 0).outputVerifier().hash());
+        // M3B-FAB-51: a verifier an earlier answer did not name is still taken from a later one.
+        String map = "cd".repeat(28);
+        dep.putObject("scriptHashes").put("outputVerifier", OV).put("mapVerifier", map);
+        unreviewed.provisionalVerifiers(dep);
+        assertEquals(other, unreviewed.derive("app.Counter", 0).outputVerifier().hash());
+        Path withMap = project();
+        ObjectNode desc = HostJson.object();
+        desc.putObject("x-joust").put("version", 2).put("package", "app").put("contract", "Token").put("validator", "TokenValidator");
+        desc.putObject("definitions").putObject("org.julclang.state.api.MerkleMap");
+        ArrayNode cs = contracts("app", "Counter", "4401020304");
+        ObjectNode token = ((ObjectNode) cs.get(0).deepCopy()).put("description", desc.toString()).put("script", "4405060708");
+        cs.add(token);
+        Files.writeString(withMap.resolve(NpmBuild.CONTRACTS), cs.toString());
+        Files.writeString(withMap.resolve("node_modules/@julclang/joust-runtime/engine/joust-runtime.js.wasm"), "patched");
+        NpmBuildAnchors two = new NpmBuildAnchors(NpmBuild.read(withMap), List.of(reviewed));
+        ObjectNode first = HostJson.object();
+        first.putObject("scriptHashes").put("outputVerifier", OV);
+        two.provisionalVerifiers(first);   // the counter's answer: no map verifier
+        ObjectNode second = HostJson.object();
+        second.putObject("scriptHashes").put("outputVerifier", OV).put("mapVerifier", map);
+        two.provisionalVerifiers(second);   // the token's
+        assertEquals("the map verifier the host named", map, two.derive("app.Token", 0).mapVerifier().hash());
         NpmBuildAnchors matched = new NpmBuildAnchors(b, List.of(reviewed));
         dep.putObject("scriptHashes").put("outputVerifier", other);
         matched.provisionalVerifiers(dep);

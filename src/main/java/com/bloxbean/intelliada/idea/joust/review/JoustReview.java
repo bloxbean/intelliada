@@ -40,6 +40,12 @@ public final class JoustReview {
                           @Nullable BigInteger callerNetOutflow, List<String> signers, List<String> minted, List<String> callerTokensOut,
                           @Nullable String note, boolean reduced) {
 
+        /** This summary with {@code first} as the first line of its note (M3B-FAB-52). */
+        public Summary noted(String first) {
+            return new Summary(label, txHash, fee, validFrom, validTo, outputs, callerNetOutflow, signers, minted, callerTokensOut,
+                    note == null ? first : first + " " + note, reduced);
+        }
+
         /** The outputs to addresses that are neither the deployment's nor the caller's. */
         public List<Output> others() {
             return outputs.stream().filter(o -> o.to() == To.OTHER).toList();

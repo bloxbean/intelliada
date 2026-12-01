@@ -536,7 +536,7 @@ public final class JoustRunPanel implements Disposable {
     private void applyChoices(@Nullable JoustProjectLayout layout) {
         modules.removeAllItems();
         if (layout != null) {
-            java.util.Set<Path> gradle = new java.util.HashSet<>(), npm = new java.util.HashSet<>();
+            java.util.Set<Path> gradle = new java.util.LinkedHashSet<>(), npm = new java.util.LinkedHashSet<>();   // the layout's order (M3B-FAB-52)
             for (JoustProjectLayout.GradleModule m : layout.gradleModules()) gradle.add(m.dir());
             for (JoustProjectLayout.NpmRoot r : layout.npmRoots()) npm.add(r.dir());
             for (Path d : gradle) modules.addItem(new ModuleItem(d, false, npm.contains(d)));
@@ -718,8 +718,9 @@ public final class JoustRunPanel implements Disposable {
             if (name != null) contracts.addElement(name);
         }
         String version = s.running().joustVersion();
-        status.setText(PlainText.label("Running: JOUST " + (version == null ? "?" : version) + " on magic "
-                + s.binding().identity().magic(), 120));
+        status.setText(PlainText.label("Running: JOUST " + (version == null ? "?" : version)
+                + (s.unreviewedJoust() != null ? " (unreviewed: every transaction is reviewed)" : "") + " on magic "
+                + s.binding().identity().magic(), 160));   // M3B-FAB-52: the warning stays in the status line
         details.setText(s.unreviewedJoust() == null ? "Host started. Select a contract."
                 : PlainText.literal("Host started. Warning: " + s.unreviewedJoust() + ". Every transaction is shown for review"
                         + " before it is signed.", 600));
