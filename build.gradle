@@ -255,10 +255,18 @@ def joustVerifierBundle = tasks.register('joustVerifierBundle') {
         def kitLabel = joustVerifierLock.find { it.coord.contains(':julc-state-host:') }.coord.split(':')[2]
         // Every set the runtime can authorize is the bundled kit's: its label, api and runtime hashes (M33A-CDX-19).
         if (reviewed.sets.isEmpty()) throw new GradleException("joust/reviewed-sets.json has no reviewed set")
+        def kitSet = reviewed.sets.find { it.label == kitLabel }
         reviewed.sets.each { set ->
-            if (set.label != kitLabel || set.jars['julc-state-api'] != lockSha('julc-state-api')
-                    || set.jars['julc-state-runtime'] != lockSha('julc-state-runtime')) {
-                throw new GradleException("reviewed set ${set.label} in joust/reviewed-sets.json is not the bundled kit ${kitLabel} (label, julc-state-api and julc-state-runtime hashes)")
+            boolean kit = set.label == kitLabel && set.jars['julc-state-api'] == lockSha('julc-state-api')
+                    && set.jars['julc-state-runtime'] == lockSha('julc-state-runtime')
+            // A release of the kit's own commit (M3B-FAB-47): it names the kit, and its api, serve and verifier jars are the
+            // kit's byte for byte; that its runtime and host differ only in the compiled version string is checked by
+            // JoustReleasedKitTest (tool-gated).
+            boolean release = set.sameCodeAs == kitLabel && set.label != kitLabel
+                    && kitSet != null && set.jars['julc-state-api'] == lockSha('julc-state-api')
+                    && ['julc-state-api', 'julc-state-serve', 'julc-state-verifier'].every { set.jars[it] == kitSet.jars[it] }
+            if (!kit && !release) {
+                throw new GradleException("reviewed set ${set.label} in joust/reviewed-sets.json is not the bundled kit ${kitLabel} (label, julc-state-api and julc-state-runtime hashes), nor a release of it (sameCodeAs)")
             }
         }
         File runner = joustVerifierRunnerJar.get().archiveFile.get().asFile

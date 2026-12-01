@@ -181,7 +181,7 @@ public final class JoustRunPanel implements Disposable {
         if (session == null && !launching) {
             for (int i = 0; i < modules.getItemCount(); i++) {
                 ModuleItem m = modules.getItemAt(i);
-                if (builtContracts(m.dir()).contains(contract)) {
+                if (builtContracts(m.dir(), m.npm()).contains(contract)) {
                     modules.setSelectedIndex(i);   // lists that module's descriptions
                     contractList.setSelectedValue(contract, true);
                     return;
@@ -499,10 +499,11 @@ public final class JoustRunPanel implements Disposable {
 
     // ---- choices ---------------------------------------------------------------------------------------------------
 
-    record ModuleItem(Path dir) {
+    /** A module and its kind, from the project layout (M3B-FAB-49); {@code both}: listed once as each kind. */
+    record ModuleItem(Path dir, boolean npm, boolean both) {
         @Override
         public String toString() {
-            return PlainText.label(String.valueOf(dir.getFileName()), 80);
+            return PlainText.label(dir.getFileName() + (both ? (npm ? " (npm)" : " (Gradle)") : ""), 80);
         }
     }
 
@@ -534,7 +535,14 @@ public final class JoustRunPanel implements Disposable {
 
     private void applyChoices(@Nullable JoustProjectLayout layout) {
         modules.removeAllItems();
-        if (layout != null) for (JoustProjectLayout.GradleModule m : layout.gradleModules()) modules.addItem(new ModuleItem(m.dir()));
+        if (layout != null) {
+            java.util.Set<Path> gradle = new java.util.LinkedHashSet<>(), npm = new java.util.LinkedHashSet<>();   // the layout's order (M3B-FAB-52)
+            for (JoustProjectLayout.GradleModule m : layout.gradleModules()) gradle.add(m.dir());
+            for (JoustProjectLayout.NpmRoot r : layout.npmRoots()) npm.add(r.dir());
+            for (Path d : gradle) modules.addItem(new ModuleItem(d, false, npm.contains(d)));
+            // npm projects (M3b): their own installed JOUST runs the host.
+            for (Path d : npm) modules.addItem(new ModuleItem(d, true, gradle.contains(d)));
+        }
         if (layout == null) details.setText("The project could not be read: no JOUST modules to list.");
         nodes.removeAllItems();
         // Only the networks this milestone serves (M31B-CDX-7): DevKit devnets, and Blockfrost preprod and preview once
@@ -558,12 +566,20 @@ public final class JoustRunPanel implements Disposable {
         contracts.clear();
         ModuleItem m = (ModuleItem) modules.getSelectedItem();
         if (m == null) return;
-        for (String name : builtContracts(m.dir())) contracts.addElement(name);
+        for (String name : builtContracts(m.dir(), m.npm())) contracts.addElement(name);
         if (contracts.isEmpty()) details.setText("No built JOUST descriptions in this module: build it first.");
     }
 
-    /** {@code <pkg>.<Contract>} for each {@code build/classes/java/main/META-INF/joust/*.json}, without following links. */
+    /**
+     * {@code <pkg>.<Contract>} for each {@code build/classes/java/main/META-INF/joust/*.json}, without following links; for
+     * an npm project, each contract of {@code build/joust/contracts.json}.
+     */
     static List<String> builtContracts(Path moduleDir) {
+        return builtContracts(moduleDir, com.bloxbean.intelliada.idea.joust.host.JoustHostService.isNpm(moduleDir));
+    }
+
+    static List<String> builtContracts(Path moduleDir, boolean npm) {
+        if (npm) return npmContracts(moduleDir);
         List<String> out = new ArrayList<>();
         Path dir = moduleDir.resolve("build/classes/java/main/META-INF/joust");
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return out;
@@ -579,6 +595,27 @@ public final class JoustRunPanel implements Disposable {
             // nothing listed
         }
         return out;
+    }
+
+    /** The contracts an npm build lists (a display list only; the host's checks read the fingerprinted bytes). */
+    static List<String> npmContracts(Path moduleDir) {
+        Path f = moduleDir.resolve(com.bloxbean.intelliada.idea.joust.host.NpmBuild.CONTRACTS);
+        try {
+            if (!Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS) || Files.size(f) > 16L * 1024 * 1024) return List.of();
+            List<String> out = new ArrayList<>();
+            for (JsonNode c : com.bloxbean.intelliada.idea.joust.host.HostJson.parseResource(Files.readAllBytes(f))) {
+                JsonNode d = c.path("description");
+                JsonNode x = (d.isTextual() ? com.bloxbean.intelliada.idea.joust.host.HostJson.parseResource(
+                        d.textValue().getBytes(java.nio.charset.StandardCharsets.UTF_8)) : d).path("x-joust");
+                String pkg = x.path("package").textValue(), name = x.path("contract").textValue();
+                if (pkg != null && name != null && (pkg + "." + name).matches("[A-Za-z0-9_.$]{1,300}")) out.add(pkg + "." + name);
+                if (out.size() >= 500) break;
+            }
+            out.sort(null);
+            return out;
+        } catch (IOException | com.bloxbean.intelliada.idea.joust.host.HostJson.Malformed e) {
+            return List.of();
+        }
     }
 
     // ---- host lifecycle -----------------------------------------------------------------------------------------
@@ -610,7 +647,7 @@ public final class JoustRunPanel implements Disposable {
                             // New or reused, the panel observes the end of the host it adopts (M31B-CDX-36); a new host is
                             // classified against IntelliAda's journal first and restored from it (D17).
                             b -> JoustRunSession.start(service, m.dir(), b, null,
-                                    (init, key, reads) -> service.start(guard, m.dir(), init, key, reads, why -> { }),
+                                    (init, key, reads) -> service.start(guard, m.dir(), m.npm(), init, key, reads, why -> { }),
                                     r -> r.session().onEnded(why -> ui(() -> ended(l, why)))),
                             started -> service.stop(started.running().moduleDir()),
                             indicator::isCanceled);
@@ -656,10 +693,19 @@ public final class JoustRunPanel implements Disposable {
         // D13: the review modal before signing, when the user asked for it (devnets: off by default).
         // D13: devnets off by default; public testnets on by default.
         boolean testnet = s.binding().identity().networkClass() == com.bloxbean.intelliada.idea.joust.host.chain.NetworkIdentity.NetworkClass.TESTNET;
-        s.reviewer(summary -> {
-            var st = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState();
-            if (!(testnet ? st.confirmTestnetTransactions : st.confirmDevnetTransactions)) return true;
-            return onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet());
+        s.reviewer(new JoustRunSession.Reviewer() {
+            @Override
+            public boolean approve(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+                var st = com.bloxbean.intelliada.idea.joust.settings.JoustToolsState.getInstance().getState();
+                if (!(testnet ? st.confirmTestnetTransactions : st.confirmDevnetTransactions)) return true;
+                return approveUnreviewed(summary);
+            }
+
+            @Override
+            public boolean approveUnreviewed(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+                // M3B-FAB-48: an unreviewed JOUST is always reviewed, whatever the settings say.
+                return onEdtAny(() -> new com.bloxbean.intelliada.idea.joust.review.JoustReviewDialog(project, summary).showAndGet());
+            }
         });
         historyTimer.start();
         refreshHistory();
@@ -672,9 +718,12 @@ public final class JoustRunPanel implements Disposable {
             if (name != null) contracts.addElement(name);
         }
         String version = s.running().joustVersion();
-        status.setText(PlainText.label("Running: JOUST " + (version == null ? "?" : version) + " on magic "
-                + s.binding().identity().magic(), 120));
-        details.setText("Host started. Select a contract.");
+        status.setText(PlainText.label("Running: JOUST " + (version == null ? "?" : version)
+                + (s.unreviewedJoust() != null ? " (unreviewed: every transaction is reviewed)" : "") + " on magic "
+                + s.binding().identity().magic(), 160));   // M3B-FAB-52: the warning stays in the status line
+        details.setText(s.unreviewedJoust() == null ? "Host started. Select a contract."
+                : PlainText.literal("Host started. Warning: " + s.unreviewedJoust() + ". Every transaction is shown for review"
+                        + " before it is signed.", 600));
         showRecorded();
         updateButtons();
     }

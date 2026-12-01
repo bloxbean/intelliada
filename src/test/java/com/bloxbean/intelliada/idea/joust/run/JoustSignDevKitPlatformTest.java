@@ -200,7 +200,7 @@ public class JoustSignDevKitPlatformTest extends BasePlatformTestCase {
     }
 
     /** A fresh devnet account funded with 1000 ADA by DevKit's faucet ({@code JOUST_DEVKIT_ADMIN}). */
-    private static com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.Entry fresh(String name) throws Exception {
+    static com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.Entry fresh(String name) throws Exception {
         String admin = System.getenv("JOUST_DEVKIT_ADMIN"), store = System.getenv("JOUST_DEVKIT_STORE");
         assertNotNull("JOUST_DEVKIT_ADMIN funds the test's account", admin);
         var e = com.bloxbean.intelliada.idea.joust.accounts.JoustAccounts.getInstance()

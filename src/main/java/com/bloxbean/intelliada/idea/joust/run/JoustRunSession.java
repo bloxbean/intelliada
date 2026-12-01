@@ -510,8 +510,7 @@ public final class JoustRunSession {
         if (unanchorableForTests.contains(contract)) throw new com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused("made unavailable by a test");
         var a = anchors.get(contract);
         if (a == null) {
-            a = com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.derive(running.snapshot(), contract,
-                    binding.identity().networkId(), javaFeature());
+            a = running.build().derive(contract, binding.identity().networkId());
             anchors.put(contract, a);
         }
         return a;
@@ -527,6 +526,10 @@ public final class JoustRunSession {
      */
     private JsonNode checked(String contract, JsonNode dep) throws Exception {
         com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Anchors a;
+        if (running.build() instanceof com.bloxbean.intelliada.idea.joust.verifier.NpmBuildAnchors npm
+                && binding.identity().networkId() == 0) {
+            npm.provisionalVerifiers(dep);   // M3B-FAB-48: only for an npm JOUST no reviewed set matches
+        }
         try {
             a = anchors(contract);
         } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused | NetworkIdentity.Refused unanchored) {
@@ -562,7 +565,7 @@ public final class JoustRunSession {
     public void verifyCatalog() throws Exception {
         Catalog c;
         try {
-            c = catalog(running.initialize(), running.snapshot(), binding.identity().networkId(), javaFeature());
+            c = catalog(running.initialize(), running.build(), binding.identity().networkId());
         } catch (Exception e) {
             stopHost();
             throw e;
@@ -572,6 +575,32 @@ public final class JoustRunSession {
             throw new NetworkIdentity.Refused(c.conflict() + "; the host was stopped");
         }
         signingDisabled.addAll(c.unanchored());
+        // L31 (M33A-DES-13): signing and export take only a build whose signing gate passed: a reviewed JOUST, every
+        // contract anchored, the verifiers from the reviewed set. Views, listings and decoding work either way.
+        if (c.unanchored().isEmpty()) {
+            String why;
+            try {
+                var gate = running.build().gate(running.initialize(), binding.identity().networkId());
+                why = gate.maySign() ? null : gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why();
+            } catch (RuntimeException e) {
+                why = "the signing gate could not be evaluated: " + e.getClass().getSimpleName();   // M3B-FAB-50
+            }
+            // M3B-FAB-48 (the maintainer's choice): on devnets and testnets any gate refusal (an unreviewed JOUST, a
+            // shadowing class-path entry, a gate that could not be evaluated; M3B-FAB-52) is a warning, and every
+            // transaction of the session goes through the review; IntelliAda's own anchors and the checker still apply.
+            // Mainnet (M5) stays read-only.
+            if (why != null) {
+                if (binding.identity().networkClass() == NetworkIdentity.NetworkClass.MAINNET) signingDisabled.add(why);
+                else unreviewed = why;
+            }
+        }
+    }
+
+    private volatile @Nullable String unreviewed;
+
+    /** Why this session's JOUST is not a reviewed one (devnets and testnets sign anyway, with the review), or null. */
+    public @Nullable String unreviewedJoust() {
+        return unreviewed;
     }
 
     /** A catalog comparison: a conflict (stop the host), or contracts that cannot be anchored (no signing). */
@@ -585,6 +614,10 @@ public final class JoustRunSession {
 
     static Catalog catalog(JsonNode initialize, com.bloxbean.intelliada.idea.joust.host.HostSnapshot snapshot, int networkId,
                            int javaFeature) {
+        return catalog(initialize, com.bloxbean.intelliada.idea.joust.verifier.BuildAnchors.gradle(null, snapshot, javaFeature), networkId);
+    }
+
+    static Catalog catalog(JsonNode initialize, com.bloxbean.intelliada.idea.joust.verifier.BuildAnchors build, int networkId) {
         java.util.Map<String, JsonNode> listed = new java.util.HashMap<>();
         for (JsonNode c : initialize.path("contracts")) {
             String n = c.path("name").textValue();
@@ -593,7 +626,7 @@ public final class JoustRunSession {
         // The host's discovery rule (M33A-CDX-15), shared with the signing gate.
         java.util.Set<String> described;
         try {
-            described = new java.util.HashSet<>(com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.describedContracts(snapshot));
+            described = new java.util.HashSet<>(build.describedContracts());
         } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused r) {
             return new Catalog(r.getMessage(), java.util.List.of());
         }
@@ -608,9 +641,8 @@ public final class JoustRunSession {
             // alone (as the host resolves it), before any script is resolved.
             boolean params;
             try {
-                var desc = snapshot.anchorsNamed("META-INF/joust/" + e.getKey() + ".json");
-                params = HostJson.parseResource(desc.get(0).bytes()).path("x-joust").has("params");
-            } catch (HostJson.Malformed | IndexOutOfBoundsException m) {
+                params = build.description(e.getKey()).path("x-joust").has("params");
+            } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused m) {
                 return new Catalog("the build's description of " + e.getKey() + " cannot be read", java.util.List.of());
             }
             JsonNode served = entry.get("served"), unsupported = entry.get("unsupported");
@@ -635,13 +667,13 @@ public final class JoustRunSession {
             // Then the script hash, from the contract's own script, even when a shared verifier cannot be anchored.
             com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.ContractScript cs;
             try {
-                cs = com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.contractScript(snapshot, e.getKey(), javaFeature);
+                cs = build.contractScript(e.getKey());
             } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused r) {
                 unanchored.add(e.getKey() + " cannot be anchored: " + r.getMessage());
                 continue;
             }
             try {
-                com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.derive(snapshot, e.getKey(), networkId, javaFeature);
+                build.derive(e.getKey(), networkId);
             } catch (com.bloxbean.intelliada.idea.joust.verifier.JoustAnchors.Refused r) {
                 unanchored.add(e.getKey() + " cannot be anchored: " + r.getMessage());
             }
@@ -711,6 +743,11 @@ public final class JoustRunSession {
     @FunctionalInterface
     public interface Reviewer {
         boolean approve(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception;
+
+        /** The review when the session's JOUST is unreviewed (M3B-FAB-48): never skipped by the settings. */
+        default boolean approveUnreviewed(com.bloxbean.intelliada.idea.joust.review.JoustReview.Summary summary) throws Exception {
+            return approve(summary);
+        }
     }
 
     private volatile @Nullable Reviewer reviewer;
@@ -775,6 +812,10 @@ public final class JoustRunSession {
                 }
             }
             if (journal == null) throw new NetworkIdentity.Refused(journalBlocks());
+            if (unreviewed != null && reviewer == null) {
+                throw new NetworkIdentity.Refused("this JOUST is not one IntelliAda was reviewed against (" + unreviewed
+                        + "); its transactions are signed only through the review");
+            }
             String contract = method.equals("publish") ? params.path("contract").textValue() : params.path("call").path("contract").textValue();
             JsonNode result = build(method, params);
             ObjectNode request = lastRequest;
@@ -818,6 +859,11 @@ public final class JoustRunSession {
                             + String.join(", ", missing) + "); choose that account as a co-signer");
                 }
                 Reviewer review = reviewer;
+                if (review != null && unreviewed != null) {
+                    Reviewer always = review;
+                    String why = unreviewed;
+                    review = s -> always.approveUnreviewed(s.noted("This JOUST is not one IntelliAda was reviewed against (" + why + ")."));
+                }
                 if (review != null) {
                     java.util.Set<String> scripts = new java.util.HashSet<>(java.util.List.of(anchors.contract().hash(), anchors.outputVerifier().hash()));
                     if (anchors.mapVerifier() != null) scripts.add(anchors.mapVerifier().hash());

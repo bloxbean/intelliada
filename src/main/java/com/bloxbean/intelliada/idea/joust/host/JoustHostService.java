@@ -43,10 +43,14 @@ public final class JoustHostService implements Disposable {
     /** Modules whose host start the user confirmed in this IDE session (D11 step 5). */
     private static final Set<String> CONFIRMED = ConcurrentHashMap.newKeySet();
 
-    /** A running, initialized host. */
-    public record Running(Path moduleDir, HostSpec spec, HostSnapshot snapshot, Process process, HostSession session,
+    /**
+     * A running, initialized host. A Gradle host has its launch {@code spec} and private {@code snapshot}; an npm host
+     * (M3b) has neither, and runs from the project root ({@code npm}). {@code build} is what IntelliAda's own checks read.
+     */
+    public record Running(Path moduleDir, @Nullable HostSpec spec, @Nullable HostSnapshot snapshot, Process process, HostSession session,
                           HostStderr stderr, @Nullable String joustVersion, JsonNode initialize, ObjectNode requested,
-                          String binding, HostLauncher.Started started, int javaFeature) {
+                          String binding, HostLauncher.Started started, int javaFeature,
+                          com.bloxbean.intelliada.idea.joust.verifier.BuildAnchors build, @Nullable NpmBuild npm) {
     }
 
     /** Why a start did not happen; plain text for the panel. */
@@ -58,7 +62,8 @@ public final class JoustHostService implements Disposable {
 
     /** Asks the user to confirm a first start; replaced in tests. Runs on the EDT. */
     public interface Confirm {
-        boolean ask(Project project, Path moduleDir, HostSpec spec, @Nullable String joustVersion);
+        /** {@code spec} is null for an npm host. */
+        boolean ask(Project project, Path moduleDir, @Nullable HostSpec spec, @Nullable String joustVersion);
     }
 
     public static volatile Confirm confirmForTests;
@@ -181,6 +186,15 @@ public final class JoustHostService implements Disposable {
      */
     public Running start(JoustRunGuard guard, Path moduleDir, ObjectNode initialize, String binding, HostSession.Reads reads,
                          Consumer<String> onEnd) throws NotStarted, InterruptedException {
+        return start(guard, moduleDir, isNpm(moduleDir), initialize, binding, reads, onEnd);
+    }
+
+    /**
+     * As {@link #start(JoustRunGuard, Path, ObjectNode, String, HostSession.Reads, Consumer)}, for a module whose kind the
+     * caller knows from the project layout (M3B-FAB-49): {@code npm} starts its npm host, otherwise {@code joustHostSpec}.
+     */
+    public Running start(JoustRunGuard guard, Path moduleDir, boolean npm, ObjectNode initialize, String binding, HostSession.Reads reads,
+                         Consumer<String> onEnd) throws NotStarted, InterruptedException {
         Running existing = reuse(guard, moduleDir, initialize, binding);
         if (existing != null) return existing;
         if (!guard.live()) throw new NotStarted("the project is not trusted, or was closed");
@@ -194,6 +208,11 @@ public final class JoustHostService implements Disposable {
         }
         boolean handed = false;
         try {
+            if (npm) {
+                Running running = launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd, true);
+                handed = true;
+                return running;
+            }
             JoustGradleTasks tasks = JoustGradleTasks.getInstance();
             if (tasks == null) throw new NotStarted("the run panel needs IntelliJ's Gradle plugin");
             JoustGradleTasks.Linked linked = tasks.linked(project, moduleDir);
@@ -207,7 +226,7 @@ public final class JoustHostService implements Disposable {
                         : "joustHostSpec failed; see the Gradle output");
             }
             if (!guard.live()) throw new NotStarted("the project is not trusted, or was closed");
-            Running running = launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd);
+            Running running = launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd, false);
             handed = true;
             return running;
         } finally {
@@ -225,12 +244,21 @@ public final class JoustHostService implements Disposable {
             if (r != null) return r;
             throw new NotStarted("a host for this module is starting or stopping");
         }
-        return launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd);
+        return launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd, isNpm(moduleDir));
+    }
+
+    /**
+     * The fallback rule when no layout says (tests, {@link #launch}): an npm JOUST project has a {@code package.json} and no
+     * Gradle build script in the module directory. The run panel carries the kind from {@code JoustProjectLayout}.
+     */
+    public static boolean isNpm(Path moduleDir) {
+        return java.nio.file.Files.isRegularFile(moduleDir.resolve("package.json"))
+                && !java.nio.file.Files.exists(moduleDir.resolve("build.gradle")) && !java.nio.file.Files.exists(moduleDir.resolve("build.gradle.kts"));
     }
 
     /** {@link #launch} in a slot already reserved by the caller; releases it on every failure. */
     private Running launchIn(Path key, Slot slot, JoustRunGuard guard, Path moduleDir, ObjectNode initialize, String binding,
-                             HostSession.Reads reads, Consumer<String> onEnd) throws NotStarted, InterruptedException {
+                             HostSession.Reads reads, Consumer<String> onEnd, boolean npm) throws NotStarted, InterruptedException {
         if (sessionLock == null) throw new NotStarted("IntelliAda could not lock its snapshot directory for this session");
         JoustTaskTracker tracker = JoustTaskTracker.getInstance(project);
         HostSnapshot snapshot = null;
@@ -239,20 +267,44 @@ public final class JoustHostService implements Disposable {
         HostSession session = null;
         boolean handedOut = false;
         try {
-            HostSpec spec;
-            int feature;
-            try {
-                spec = HostSpec.read(moduleDir);
-                feature = HostLauncher.javaVersion(spec.java());   // D11 step 2, before the copy and the confirmation (M31A-DES-9)
-                snapshot = HostSnapshot.create(spec, snapshotsBase());
-            } catch (HostSpec.Invalid e) {
-                throw new NotStarted(e.getMessage());
-            } catch (IOException e) {
-                throw new NotStarted("could not copy the launch set: " + e.getMessage());
+            HostSpec spec = null;
+            NpmBuild npmBuild = null;
+            Path node = null;
+            int feature = 0;
+            String version;
+            if (npm) {
+                // D11 npm: the validated Node, the project's own entry; every file the host fingerprints is read once here.
+                try {
+                    node = com.bloxbean.intelliada.idea.joust.tasks.JoustNpmTasks.validatedNode();
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Exception e) {
+                    throw new NotStarted(e.getMessage());
+                }
+                try {
+                    npmBuild = NpmBuild.read(moduleDir);
+                } catch (HostSpec.Invalid e) {
+                    throw new NotStarted(e.getMessage());
+                } catch (IOException e) {
+                    throw new NotStarted("could not read the npm build: " + e.getMessage());
+                }
+                version = npmBuild.runtimeVersion();
+            } else {
+                try {
+                    spec = HostSpec.read(moduleDir);
+                    feature = HostLauncher.javaVersion(spec.java());   // D11 step 2, before the copy and the confirmation (M31A-DES-9)
+                    snapshot = HostSnapshot.create(spec, snapshotsBase());
+                } catch (HostSpec.Invalid e) {
+                    throw new NotStarted(e.getMessage());
+                } catch (IOException e) {
+                    throw new NotStarted("could not copy the launch set: " + e.getMessage());
+                }
+                version = HostVersions.runtimeVersion(snapshot, feature);
             }
-            String version = HostVersions.runtimeVersion(snapshot, feature);
             if (slot.stopping) throw new NotStarted("stopped");
-            if (!confirmed(moduleDir, spec, version, feature) || !guard.live()) throw new NotStarted("not started");
+            boolean yes = npm ? confirmed(moduleDir, null, "Node: " + node, "Entry: " + npmBuild.entry(), version, 0)
+                    : confirmed(moduleDir, spec, "Java: " + spec.java() + " (Java " + feature + ")", "Main class: " + spec.mainClass(), version, feature);
+            if (!yes || !guard.live()) throw new NotStarted("not started");
             if (slot.stopping) throw new NotStarted("stopped");   // Stop before any process exists (M31A-CDX-31)
             // Registered before the process exists; null when trust went away meanwhile (M31A-CDX-2).
             run = tracker.start(guard);
@@ -266,7 +318,8 @@ public final class JoustHostService implements Disposable {
             synchronized (slot) {
                 if (slot.stopping) throw new NotStarted("stopped");
                 try {
-                    s = HostLauncher.start(spec, snapshot, moduleDir, STDERR_CAP, feature);   // refused before any process (M33A-CDX-48)
+                    s = npm ? HostLauncher.startNpm(node, npmBuild, STDERR_CAP)
+                            : HostLauncher.start(spec, snapshot, moduleDir, STDERR_CAP, feature);   // refused before any process (M33A-CDX-48)
                 } catch (IOException e) {
                     throw new NotStarted(e.getMessage());
                 }
@@ -279,10 +332,13 @@ public final class JoustHostService implements Disposable {
             HostSession sess = session;
             run.attach(sess::close);
             ObjectNode params = initialize.deepCopy();
-            params.putObject("build").put("snapshot", snapshot.root().toString()).put("digest", snapshot.digest());
+            // npm: the snapshot is the project root and the digest IntelliAda's own fingerprint (ADR-0022 D4).
+            String root = npm ? npmBuild.root().toString() : snapshot.root().toString();
+            String digest = npm ? npmBuild.digest() : snapshot.digest();
+            params.putObject("build").put("snapshot", root).put("digest", digest);
             JsonNode init;
             try {
-                init = session.initialize(params, snapshot.digest(), INIT_TIMEOUT);
+                init = session.initialize(params, digest, INIT_TIMEOUT);
             } catch (HostError e) {
                 throw new NotStarted("the host refused to initialize: " + e.kind() + "/" + e.code() + ": "
                         + PlainText.literal(e.getMessage(), 300));
@@ -292,8 +348,10 @@ public final class JoustHostService implements Disposable {
             }
             if (!guard.live()) throw new NotStarted("the project is not trusted, or was closed");
             if (slot.stopping) throw new NotStarted("stopped");   // Stop during startup (M31A-CDX-20)
+            var build = npm ? new com.bloxbean.intelliada.idea.joust.verifier.NpmBuildAnchors(npmBuild)
+                    : com.bloxbean.intelliada.idea.joust.verifier.BuildAnchors.gradle(spec, snapshot, feature);
             Running running = new Running(moduleDir, spec, snapshot, p, session, s.stderr(), version, init, initialize.deepCopy(), binding, s,
-                    feature);   // the launch JDK, as read at launch (M33A-CDX-30)
+                    feature, build, npmBuild);   // the launch JDK, as read at launch (M33A-CDX-30)
             slot.running = running;
             handedOut = true;
             return running;
@@ -361,7 +419,7 @@ public final class JoustHostService implements Disposable {
                     () -> releaseWhenTreeGone(s, snap, tracker, run, key, slot, attempt + 1), delay, java.util.concurrent.TimeUnit.MILLISECONDS);
             return;
         }
-        snap.delete();
+        if (snap != null) snap.delete();
         tracker.done(run);
         slots.remove(key, slot);
         if (disposed && slots.isEmpty()) releaseSessionLock();
@@ -393,10 +451,11 @@ public final class JoustHostService implements Disposable {
     }
 
     /** Asks on the EDT and waits: {@link #start} must not be called under a read action or a modal progress. */
-    private boolean confirmed(Path moduleDir, HostSpec spec, @Nullable String version, int feature) {
-        // Keyed on what the dialog shows: another java, its feature version, or JOUST version is confirmed again
+    private boolean confirmed(Path moduleDir, @Nullable HostSpec spec, String runtimeLine, String entryLine, @Nullable String version,
+                              int feature) {
+        // Keyed on what the dialog shows: another java or node, its feature version, or JOUST version is confirmed again
         // (M31A-DES-9, M33A-CDX-59).
-        String key = project.getLocationHash() + "|" + key(moduleDir) + "|" + spec.java() + "|" + feature + "|" + version;
+        String key = project.getLocationHash() + "|" + key(moduleDir) + "|" + runtimeLine + "|" + entryLine + "|" + feature + "|" + version;
         if (CONFIRMED.contains(key)) return true;
         Confirm c = confirmForTests;
         boolean[] yes = {false};
@@ -408,10 +467,11 @@ public final class JoustHostService implements Disposable {
             }
             String text = "Start this project's JOUST dev host?\n\n"
                     + "Module: " + PlainText.literal(String.valueOf(moduleDir), 300) + "\n"
-                    + "Java: " + PlainText.literal(spec.java().toString(), 300) + " (Java " + feature + ")\n"
-                    + "Main class: " + spec.mainClass() + "\n"
+                    + PlainText.literal(runtimeLine, 300) + "\n"
+                    + PlainText.literal(entryLine, 300) + "\n"
                     + "JOUST: " + (version == null ? "unknown" : PlainText.literal(version, 64)) + "\n\n"
-                    + "It runs the project's own code, from a private copy of its build, with no network endpoint or key.";
+                    + (spec == null ? "It runs the project's own installed JOUST from the project directory; IntelliAda gives it no network endpoint or key."
+                    : "It runs the project's own code, from a private copy of its build, with no network endpoint or key.");
             yes[0] = Messages.showYesNoDialog(project, text, "JOUST Dev Host", "Start", "Cancel", Messages.getQuestionIcon())
                     == Messages.YES;
         });

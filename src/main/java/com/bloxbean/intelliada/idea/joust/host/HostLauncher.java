@@ -118,8 +118,26 @@ public final class HostLauncher {
         if (confirmedFeature > 0 && feature != confirmedFeature) {
             throw new IOException("the project's JDK changed while the host was being confirmed; start it again");
         }
+        return started(command(spec, snapshot), projectRoot, stderrCapBytes, feature);
+    }
+
+    /** The npm host's command line (ADR-0022 D3): the validated node, the project's own entry, {@code --stdio}; nothing else. */
+    public static List<String> command(Path node, NpmBuild build) {
+        return List.of(node.toString(), build.entry().toString(), "--stdio");
+    }
+
+    /**
+     * Starts an npm project's host (ADR-005 D11 "npm (M3b)") from the project root, with the allow-list environment
+     * ({@code NODE_OPTIONS} is never passed). The caller has the user's trust decision and confirmation.
+     */
+    public static Started startNpm(Path node, NpmBuild build, int stderrCapBytes) throws IOException {
+        if (!Files.isRegularFile(node) || !Files.isExecutable(node)) throw new IOException("the validated Node is not an executable file");
+        return started(command(node, build), build.root(), stderrCapBytes, 0);
+    }
+
+    private static Started started(List<String> command, Path projectRoot, int stderrCapBytes, int feature) throws IOException {
         if (!Files.isDirectory(projectRoot, LinkOption.NOFOLLOW_LINKS)) throw new IOException("the project directory is missing");
-        ProcessBuilder pb = new ProcessBuilder(command(spec, snapshot));
+        ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(projectRoot.toFile());
         Map<String, String> env = pb.environment();
         Map<String, String> keep = environment(Map.copyOf(env), isWindows());
