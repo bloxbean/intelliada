@@ -1373,14 +1373,16 @@ invariant.
     - every contract's `built` and `initialize`'s `versions.build` and `versions.engine` equal the set's;
     - every description declares a reviewed `x-joust.version`.
 
-    Otherwise the session is read-only, and the message names the first file that differs. The pre3 engine reports
+    Otherwise the session does not count as reviewed, and the message names the first file that differs: read-only on
+    mainnet, a warning with a mandatory review on devnets and testnets (L52). The pre3 engine reports
     `versions.engine.image` as `"dev"`; the set records that value, and the engine's bytes are pinned anyway.
   - **Measured.** At 0.1.0-pre3, the engine's `OutputVerifier` and `MapVerifier` (`validatorScript`) are byte-identical
     to the reviewed `0.1.0-pre3-01bad1f-SNAPSHOT` jar's (`dd15fe5d…`, `2d77a587…`). The npm Counter's hash is the Gradle
     Counter's (`5de2e73f…`).
   - **The signing gate was not wired (found in M3b).** M3.3a's `JoustSigningGate` was deferred to M3.3b (M33A-DES-13)
     and never called from the session, so L31 was not enforced on Gradle builds either. M3b calls the gate for both
-    ecosystems once the catalog is verified, and any refusal makes the session read-only.
+    ecosystems once the catalog is verified. A refusal is read-only on mainnet, and a warning with a mandatory review on
+    devnets and testnets (L52).
   - **Views.** The npm host serves state only (ADR-0022 Q8). The panel shows an instance's state; named views are Gradle
     only.
   - **For M5 (mainnet).**
@@ -1388,6 +1390,24 @@ invariant.
     - The host runs from a private read-only copy, not the live project root. On npm the pin is a compatibility gate: the
       host reports its own fingerprint, and Node reads the entry and `package.json` files itself.
     - Signing safety rests on IntelliAda's anchors.
+  - **Review round 1 (Fable, #51; L52).**
+    - **M3B-FAB-47: a Gradle set for the released 0.1.0-pre3.** The Maven Central jars differ from the reviewed
+      `01bad1f` snapshot only in the version string compiled into `RuntimeVersion`, `HostVersion`, `Launch` and
+      `Session`. A set may now name the bundled kit in `sameCodeAs`:
+      - the build accepts it only when its api, serve and verifier jars are the kit's;
+      - a tool-gated test (`JOUST_RELEASED_KIT`) proves every other difference is that string, and that the release
+        signs.
+    - **M3B-FAB-48: the maintainer's choice is a warning on devnets and testnets.** An unreviewed JOUST signs there.
+      - The panel warns.
+      - Every transaction goes through the review dialog, whatever the review settings say; without a reviewer the
+        session refuses.
+      - IntelliAda's anchors, the deployment check and the checker still apply.
+      - An npm build no set matches takes the shared verifiers from the host's first `deployment` answer. A later
+        answer naming others fails the deployment check.
+      - Mainnet (M5) stays read-only.
+    - **M3B-FAB-49:** the module kind comes from the project layout.
+    - **M3B-FAB-50:** a throwing gate is read-only; the message names the closest npm set; a malformed set file is
+      logged; the npm confirmation's wording is fixed.
 
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
@@ -1407,6 +1427,7 @@ invariant.
 | L49 | M3.5 is split (E17): M3.5a (opt-in, testnet binding, I13 at signing, the review on by default for testnets, D14b's fee, export and import) now; the live preprod and preview exit with the maintainer's configurations and test ADA. One testnet review setting for all testnets. Import adds IntelliAda's witnesses for held keys | author | 2026-11-29 | credentials and test funds are the maintainer's; E12's convenience rule |
 | L50 | M3.5a's review fixes (E18): a signed import is sent again like a submission; an unsigned export of this session can be forgotten on devnets and testnets (I30 kept for mainnet); IntelliAda's own keys sign only exports of the current session | author | 2026-11-30 | the Fable review of #48 (FAB-41..43); E12's convenience rule; L42 |
 | L51 | M3b (E19): npm projects launch the project's own npm host with IntelliAda's fingerprint; the shared verifiers are anchored on an npm reviewed set that pins the 14 host and engine files and records the verifier hashes (checked equal to the reviewed Gradle jar's); IntelliAda never runs the engine. The version policy (L31) is now enforced for both ecosystems; it was never wired after M3.3a | author | 2026-12-01 | two advisors (both: pin the files, verifiers from the set, the whole `built` tuple; one: a private copy and provenance before mainnet); I9 |
+| L52 | An unreviewed JOUST (no reviewed set matches) is a warning on devnets and testnets: signing goes on, always through the review, with IntelliAda's anchors and checker; on npm the shared verifiers then come from the host's first deployment answer. Mainnet stays read-only. A Gradle set may be a release of the bundled kit (`sameCodeAs`) (E19) | maintainer | 2026-12-01 | M3B-FAB-48 (the maintainer chose "warn on devnets + testnets"); M3B-FAB-47 |
 
 ## 10. Review round 1 (head `73969bc`) and where r2 answers it
 
@@ -1608,3 +1629,4 @@ Security and design approved round 8.
 - **r51** (2026-11-30, responds to the Fable review of #48 at `22b0816`): §12 E18 and L50: FAB-41 → a signed import is sent again; FAB-42 → Forget export (I30 relaxed for devnets and testnets); FAB-43 → own keys only for this session's exports; FAB-35, -38, -45, -46 noted.
 - **r52** (2026-11-30): §12 E18: M3.5's exit on preprod done; preview remains; Split funds as a follow-up (#50).
 - **r53** (2026-12-01): §12 E19 and L51: M3b, npm projects (launch, fingerprint, anchors from `contracts.json`, an npm reviewed set for the verifiers); the signing gate wired for both ecosystems.
+- **r54** (2026-12-01, responds to the Fable review of #51 at `33d93d5`): §12 E19 and L52: FAB-47 → a Gradle set for the released 0.1.0-pre3 (`sameCodeAs`); FAB-48 → an unreviewed JOUST warns and is always reviewed on devnets and testnets (the maintainer's choice); FAB-49, -50 fixed.
