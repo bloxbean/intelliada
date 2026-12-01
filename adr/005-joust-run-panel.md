@@ -1408,6 +1408,11 @@ invariant.
     - **M3B-FAB-49:** the module kind comes from the project layout.
     - **M3B-FAB-50:** a throwing gate is read-only; the message names the closest npm set; a malformed set file is
       logged; the npm confirmation's wording is fixed.
+  - **Review round 2 (Fable APPROVED, #51).**
+    - **M3B-FAB-51:** an unreviewed npm build takes each shared verifier the first time a deployment answer names it.
+    - **M3B-FAB-52:** on devnets and testnets every gate refusal is a warning, not only an unknown version: a shadowing
+      class-path entry and a gate that could not be evaluated are warnings too. The status line keeps "unreviewed",
+      and the forced review says why it appears.
 
 | # | Decision | By | Date | Basis |
 |---|---|---|---|---|
@@ -1630,3 +1635,4 @@ Security and design approved round 8.
 - **r52** (2026-11-30): §12 E18: M3.5's exit on preprod done; preview remains; Split funds as a follow-up (#50).
 - **r53** (2026-12-01): §12 E19 and L51: M3b, npm projects (launch, fingerprint, anchors from `contracts.json`, an npm reviewed set for the verifiers); the signing gate wired for both ecosystems.
 - **r54** (2026-12-01, responds to the Fable review of #51 at `33d93d5`): §12 E19 and L52: FAB-47 → a Gradle set for the released 0.1.0-pre3 (`sameCodeAs`); FAB-48 → an unreviewed JOUST warns and is always reviewed on devnets and testnets (the maintainer's choice); FAB-49, -50 fixed.
+- **r55** (2026-12-01, responds to the Fable re-review of #51 at `727c847`, APPROVED): §12 E19: FAB-51 → each verifier from the first answer that names it; FAB-52 → every gate refusal is a warning on test networks (stated), the warning kept visible.
