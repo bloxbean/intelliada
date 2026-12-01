@@ -181,7 +181,7 @@ public final class JoustRunPanel implements Disposable {
         if (session == null && !launching) {
             for (int i = 0; i < modules.getItemCount(); i++) {
                 ModuleItem m = modules.getItemAt(i);
-                if (builtContracts(m.dir()).contains(contract)) {
+                if (builtContracts(m.dir(), m.npm()).contains(contract)) {
                     modules.setSelectedIndex(i);   // lists that module's descriptions
                     contractList.setSelectedValue(contract, true);
                     return;
@@ -499,10 +499,11 @@ public final class JoustRunPanel implements Disposable {
 
     // ---- choices ---------------------------------------------------------------------------------------------------
 
-    record ModuleItem(Path dir) {
+    /** A module and its kind, from the project layout (M3B-FAB-49); {@code both}: listed once as each kind. */
+    record ModuleItem(Path dir, boolean npm, boolean both) {
         @Override
         public String toString() {
-            return PlainText.label(String.valueOf(dir.getFileName()), 80);
+            return PlainText.label(dir.getFileName() + (both ? (npm ? " (npm)" : " (Gradle)") : ""), 80);
         }
     }
 
@@ -534,9 +535,14 @@ public final class JoustRunPanel implements Disposable {
 
     private void applyChoices(@Nullable JoustProjectLayout layout) {
         modules.removeAllItems();
-        if (layout != null) for (JoustProjectLayout.GradleModule m : layout.gradleModules()) modules.addItem(new ModuleItem(m.dir()));
-        // npm projects (M3b): their own installed JOUST runs the host.
-        if (layout != null) for (JoustProjectLayout.NpmRoot r : layout.npmRoots()) modules.addItem(new ModuleItem(r.dir()));
+        if (layout != null) {
+            java.util.Set<Path> gradle = new java.util.HashSet<>(), npm = new java.util.HashSet<>();
+            for (JoustProjectLayout.GradleModule m : layout.gradleModules()) gradle.add(m.dir());
+            for (JoustProjectLayout.NpmRoot r : layout.npmRoots()) npm.add(r.dir());
+            for (Path d : gradle) modules.addItem(new ModuleItem(d, false, npm.contains(d)));
+            // npm projects (M3b): their own installed JOUST runs the host.
+            for (Path d : npm) modules.addItem(new ModuleItem(d, true, gradle.contains(d)));
+        }
         if (layout == null) details.setText("The project could not be read: no JOUST modules to list.");
         nodes.removeAllItems();
         // Only the networks this milestone serves (M31B-CDX-7): DevKit devnets, and Blockfrost preprod and preview once
@@ -560,7 +566,7 @@ public final class JoustRunPanel implements Disposable {
         contracts.clear();
         ModuleItem m = (ModuleItem) modules.getSelectedItem();
         if (m == null) return;
-        for (String name : builtContracts(m.dir())) contracts.addElement(name);
+        for (String name : builtContracts(m.dir(), m.npm())) contracts.addElement(name);
         if (contracts.isEmpty()) details.setText("No built JOUST descriptions in this module: build it first.");
     }
 
@@ -569,7 +575,11 @@ public final class JoustRunPanel implements Disposable {
      * an npm project, each contract of {@code build/joust/contracts.json}.
      */
     static List<String> builtContracts(Path moduleDir) {
-        if (com.bloxbean.intelliada.idea.joust.host.JoustHostService.isNpm(moduleDir)) return npmContracts(moduleDir);
+        return builtContracts(moduleDir, com.bloxbean.intelliada.idea.joust.host.JoustHostService.isNpm(moduleDir));
+    }
+
+    static List<String> builtContracts(Path moduleDir, boolean npm) {
+        if (npm) return npmContracts(moduleDir);
         List<String> out = new ArrayList<>();
         Path dir = moduleDir.resolve("build/classes/java/main/META-INF/joust");
         if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return out;
@@ -637,7 +647,7 @@ public final class JoustRunPanel implements Disposable {
                             // New or reused, the panel observes the end of the host it adopts (M31B-CDX-36); a new host is
                             // classified against IntelliAda's journal first and restored from it (D17).
                             b -> JoustRunSession.start(service, m.dir(), b, null,
-                                    (init, key, reads) -> service.start(guard, m.dir(), init, key, reads, why -> { }),
+                                    (init, key, reads) -> service.start(guard, m.dir(), m.npm(), init, key, reads, why -> { }),
                                     r -> r.session().onEnded(why -> ui(() -> ended(l, why)))),
                             started -> service.stop(started.running().moduleDir()),
                             indicator::isCanceled);

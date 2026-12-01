@@ -69,6 +69,8 @@ public final class NpmBuildAnchors implements BuildAnchors {
             if (in == null) return List.of();
             return parse(HostJson.parse(in.readNBytes(256 * 1024)));
         } catch (IOException | HostJson.Malformed | RuntimeException e) {
+            // Every npm project is then read-only; say why once (M3B-FAB-50).
+            com.intellij.openapi.diagnostic.Logger.getInstance(NpmBuildAnchors.class).warn("JOUST: the npm reviewed sets cannot be read", e);
             return List.of();
         }
     }
@@ -114,16 +116,27 @@ public final class NpmBuildAnchors implements BuildAnchors {
         return null;
     }
 
-    /** The first package file that differs from the closest set, for the read-only message. */
+    /** The first package file that differs from the closest set (fewest differing files; M3B-FAB-50), for the message. */
     private String firstDifference() {
         if (sets.isEmpty()) return "this IntelliAda has no npm reviewed set";
-        NpmSet s = sets.get(0);
-        for (NpmBuild.File f : build.files()) {
-            if (f.pkg() == null) continue;
-            String want = s.files().get(f.pkg() + "/" + f.rel());
-            if (!f.sha256().equals(want)) return f.pkg() + "/" + f.rel() + " differs from JOUST " + s.label() + "'s";
+        String best = null;
+        int fewest = Integer.MAX_VALUE;
+        for (NpmSet s : sets) {
+            String first = null;
+            int n = 0;
+            for (NpmBuild.File f : build.files()) {
+                if (f.pkg() == null) continue;
+                if (!f.sha256().equals(s.files().get(f.pkg() + "/" + f.rel()))) {
+                    n++;
+                    if (first == null) first = f.pkg() + "/" + f.rel() + " differs from JOUST " + s.label() + "'s";
+                }
+            }
+            if (first != null && n < fewest) {
+                fewest = n;
+                best = first;
+            }
         }
-        return "the installed files are not one reviewed set's";
+        return best != null ? best : "the installed files are not one reviewed set's";
     }
 
     private Map<String, Entry> entries() throws JoustAnchors.Refused {

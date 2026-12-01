@@ -186,6 +186,15 @@ public final class JoustHostService implements Disposable {
      */
     public Running start(JoustRunGuard guard, Path moduleDir, ObjectNode initialize, String binding, HostSession.Reads reads,
                          Consumer<String> onEnd) throws NotStarted, InterruptedException {
+        return start(guard, moduleDir, isNpm(moduleDir), initialize, binding, reads, onEnd);
+    }
+
+    /**
+     * As {@link #start(JoustRunGuard, Path, ObjectNode, String, HostSession.Reads, Consumer)}, for a module whose kind the
+     * caller knows from the project layout (M3B-FAB-49): {@code npm} starts its npm host, otherwise {@code joustHostSpec}.
+     */
+    public Running start(JoustRunGuard guard, Path moduleDir, boolean npm, ObjectNode initialize, String binding, HostSession.Reads reads,
+                         Consumer<String> onEnd) throws NotStarted, InterruptedException {
         Running existing = reuse(guard, moduleDir, initialize, binding);
         if (existing != null) return existing;
         if (!guard.live()) throw new NotStarted("the project is not trusted, or was closed");
@@ -199,7 +208,7 @@ public final class JoustHostService implements Disposable {
         }
         boolean handed = false;
         try {
-            if (isNpm(moduleDir)) {
+            if (npm) {
                 Running running = launchIn(key, slot, guard, moduleDir, initialize, binding, reads, onEnd, true);
                 handed = true;
                 return running;
@@ -239,8 +248,8 @@ public final class JoustHostService implements Disposable {
     }
 
     /**
-     * An npm JOUST project (M3b): a {@code package.json} and no Gradle build script in the module directory. A module
-     * that has both is a Gradle module.
+     * The fallback rule when no layout says (tests, {@link #launch}): an npm JOUST project has a {@code package.json} and no
+     * Gradle build script in the module directory. The run panel carries the kind from {@code JoustProjectLayout}.
      */
     public static boolean isNpm(Path moduleDir) {
         return java.nio.file.Files.isRegularFile(moduleDir.resolve("package.json"))
@@ -461,7 +470,7 @@ public final class JoustHostService implements Disposable {
                     + PlainText.literal(runtimeLine, 300) + "\n"
                     + PlainText.literal(entryLine, 300) + "\n"
                     + "JOUST: " + (version == null ? "unknown" : PlainText.literal(version, 64)) + "\n\n"
-                    + (spec == null ? "It runs the project's own installed JOUST from the project directory, with no network endpoint or key."
+                    + (spec == null ? "It runs the project's own installed JOUST from the project directory; IntelliAda gives it no network endpoint or key."
                     : "It runs the project's own code, from a private copy of its build, with no network endpoint or key.");
             yes[0] = Messages.showYesNoDialog(project, text, "JOUST Dev Host", "Start", "Cancel", Messages.getQuestionIcon())
                     == Messages.YES;

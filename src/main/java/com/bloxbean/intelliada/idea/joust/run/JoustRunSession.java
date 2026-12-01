@@ -574,8 +574,12 @@ public final class JoustRunSession {
         // L31 (M33A-DES-13): signing and export take only a build whose signing gate passed: a reviewed JOUST, every
         // contract anchored, the verifiers from the reviewed set. Views, listings and decoding work either way.
         if (c.unanchored().isEmpty()) {
-            var gate = running.build().gate(running.initialize(), binding.identity().networkId());
-            if (!gate.maySign()) signingDisabled.add(gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why());
+            try {
+                var gate = running.build().gate(running.initialize(), binding.identity().networkId());
+                if (!gate.maySign()) signingDisabled.add(gate.why().startsWith("read-only: ") ? gate.why().substring(11) : gate.why());
+            } catch (RuntimeException e) {
+                signingDisabled.add("the signing gate could not be evaluated: " + e.getClass().getSimpleName());   // M3B-FAB-50
+            }
         }
     }
 

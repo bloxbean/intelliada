@@ -5,7 +5,7 @@ import com.bloxbean.intelliada.idea.joust.host.HostSpec;
 import com.bloxbean.intelliada.idea.joust.host.NpmBuild;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.junit.Test;
+import com.intellij.testFramework.fixtures.BasePlatformTestCase;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,14 +17,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-import static org.junit.Assert.*;
 
 /**
  * ADR-005 M3b (D11, D12, D13 npm; L51): the npm fingerprint is the host's ({@code launch.js snapshot()}), every file
  * inside the project; an npm project signs only when its 14 package files are one npm reviewed set's and the build and
  * engine versions are the set's; the verifiers come from the set.
  */
-public class NpmBuildAnchorsTest {
+public class NpmBuildAnchorsTest extends BasePlatformTestCase {
 
     private static final String LABEL = "0.1.0-test";
     private static final String OV = "dd15fe5da434a91d00aa7f3a6891b77a59cfd4e442506d47189b703d";
@@ -75,8 +74,7 @@ public class NpmBuildAnchorsTest {
         return i;
     }
 
-    @Test
-    public void theFingerprintIsTheHostsOverEveryFileByItsRealPath() throws Exception {
+    public void testTheFingerprintIsTheHostsOverEveryFileByItsRealPath() throws Exception {
         Path root = project();
         NpmBuild b = NpmBuild.read(root);
         assertEquals(1 + NpmBuild.HOST_FILES.size() + NpmBuild.RUNTIME_FILES.size(), b.files().size());
@@ -97,8 +95,7 @@ public class NpmBuildAnchorsTest {
         assertEquals(LABEL, b.runtimeVersion());
     }
 
-    @Test
-    public void aRuntimeOutsideTheProjectIsRefused() throws Exception {
+    public void testARuntimeOutsideTheProjectIsRefused() throws Exception {
         Path root = project();
         Path outside = Files.createTempDirectory("joust-npm-outside").toRealPath();
         Path rt = root.resolve("node_modules/@julclang/joust-runtime");
@@ -112,8 +109,7 @@ public class NpmBuildAnchorsTest {
         }
     }
 
-    @Test
-    public void anUnbuiltProjectIsRefused() throws Exception {
+    public void testAnUnbuiltProjectIsRefused() throws Exception {
         Path root = project();
         Files.delete(root.resolve(NpmBuild.CONTRACTS));
         try {
@@ -124,8 +120,7 @@ public class NpmBuildAnchorsTest {
         }
     }
 
-    @Test
-    public void aReviewedBuildSignsWithTheSetsVerifiers() throws Exception {
+    public void testAReviewedBuildSignsWithTheSetsVerifiers() throws Exception {
         NpmBuild b = NpmBuild.read(project());
         NpmBuildAnchors a = new NpmBuildAnchors(b, List.of(set(b)));
         var gate = a.gate(init(LABEL), 0);
@@ -137,8 +132,7 @@ public class NpmBuildAnchorsTest {
                 anchors.contract().hash());
     }
 
-    @Test
-    public void anyOtherFileOrVersionIsReadOnly() throws Exception {
+    public void testAnyOtherFileOrVersionIsReadOnly() throws Exception {
         Path root = project();
         NpmBuild b = NpmBuild.read(root);
         NpmBuildAnchors.NpmSet reviewed = set(b);
@@ -160,8 +154,7 @@ public class NpmBuildAnchorsTest {
         }
     }
 
-    @Test
-    public void aContractBuiltByAnotherJoustIsReadOnly() throws Exception {
+    public void testAContractBuiltByAnotherJoustIsReadOnly() throws Exception {
         Path root = project();
         ArrayNode c = contracts("app", "Counter", "4401020304");
         ((ObjectNode) c.get(0).get("built")).put("joust", "0.1.0-older");
@@ -172,8 +165,7 @@ public class NpmBuildAnchorsTest {
         assertTrue(g.why(), g.why().contains("run joust build"));
     }
 
-    @Test
-    public void aContractListedTwiceIsRefused() throws Exception {
+    public void testAContractListedTwiceIsRefused() throws Exception {
         Path root = project();
         ArrayNode c = contracts("app", "Counter", "4401020304");
         c.add(c.get(0).deepCopy());
@@ -182,8 +174,7 @@ public class NpmBuildAnchorsTest {
         assertFalse(new NpmBuildAnchors(b, List.of(set(b))).gate(init(LABEL), 0).maySign());
     }
 
-    @Test
-    public void theShippedNpmSetWasCheckedAgainstAShippedGradleSet() {
+    public void testTheShippedNpmSetWasCheckedAgainstAShippedGradleSet() {
         var npm = NpmBuildAnchors.reviewed();
         assertFalse("an npm reviewed set ships", npm.isEmpty());
         var gradle = JoustVersionPolicy.reviewed().stream().map(JoustVersionPolicy.ReviewedSet::label).toList();
@@ -194,6 +185,8 @@ public class NpmBuildAnchorsTest {
             for (String f : NpmBuild.RUNTIME_FILES) assertTrue(f, s.files().containsKey(NpmBuild.RUNTIME_PACKAGE + "/" + f));
             assertEquals(s.label(), s.built().get("joust"));
             assertEquals(s.label(), s.engine().get("joust"));
+            // M3B-FAB-47: the same release on Gradle (Maven Central) signs too.
+            assertTrue("a Gradle set for the release " + s.label(), gradle.contains(s.label()));
         }
     }
 }

@@ -13,6 +13,21 @@
       "xJoustVersions": [
         2
       ]
+    },
+    {
+      "label": "0.1.0-pre3",
+      "jars": {
+        "julc-state-api": "fd723d5c6b41a6b18722ae6d020ac043d8de04273e1dd498e62b52415609e4dd",
+        "julc-state-runtime": "3bcc0a52f8a8381b4827607bde7f87235cd6263774051dae9a9f68473ef58f8b",
+        "julc-state-serve": "f227d915e3a1e610df69f0a5709ec9ac0ee573b4df26ed301ee171ca71b1e387",
+        "julc-state-host": "fcbf5758495d6b926ee3ff0bf308291616df765579e5f5bac181b4672871ef15",
+        "julc-state-verifier": "eb3e14d66bf3d705d5a0cf48937fdf4c0cb9b3818644208a6b848848201d446f"
+      },
+      "xJoustVersions": [
+        2
+      ],
+      "note": "The Maven Central release of the reviewed commit (M3B-FAB-47): it differs from the 01bad1f snapshot only in the version string compiled into RuntimeVersion, HostVersion, Launch and Session.",
+      "sameCodeAs": "0.1.0-pre3-01bad1f-SNAPSHOT"
     }
   ],
   "npmComment": "ADR-005 D12 npm (M3b, L51): an npm project signs or exports only when the 14 package files its dev host fingerprints are one npm set's, byte for byte, and the build and engine versions are the set's. The verifiers are anchored on the set's script hashes (recorded from that engine and equal to checkedAgainst's julc-state-verifier jar); IntelliAda never runs the engine. integrity is the registry tarballs' (provenance, for M5).",
